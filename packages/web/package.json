@@ -22,7 +22,7 @@
         "@mui/system": "5.15.11",
         "@redux-devtools/extension": "3.3.0",
         "@xcmats/js-toolbox": "0.16.4",
-        "dayjs": "1.11.10",
+        "dayjs": "1.11.23",
         "i18next": "23.10.0",
         "immer": "10.0.3",
         "localforage": "1.10.0",

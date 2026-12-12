@@ -18,7 +18,7 @@
         "@xcmats/js-toolbox": "0.16.4",
         "better-sqlite3": "9.4.0",
         "chalk": "4.1.2",
-        "dayjs": "1.11.10",
+        "dayjs": "1.11.23",
         "fit-file-parser": "1.9.5",
         "igc-parser": "1.1.0",
         "pg-promise": "11.5.4",

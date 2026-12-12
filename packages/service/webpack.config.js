@@ -56,6 +56,8 @@ const webpackAsyncConfig = async () => {
                 allowlist: [
                     /@xcmats\/js-toolbox(\/.*)?/,
                     /@xcmats\/otrails-common(\/.*)?/,
+                    /dayjs\/locale\/(.*)?/,
+                    /dayjs\/plugin\/(.*)?/,
                     "dayjs",
                     "mem-box",
                 ],
