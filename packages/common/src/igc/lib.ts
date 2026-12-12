@@ -58,3 +58,63 @@ export const extract2DTrack = (igc: IGCFile): [number, number][] => {
     const validFixes = igc.fixes.filter((fix) => fix.valid);
     return validFixes.map((fix) => [fix.longitude, fix.latitude]);
 };
+
+
+
+
+/**
+ * Extract array of [lon, lat, alt] positions from igc file object.
+ */
+export const extract3DTrack = (
+    igc: IGCFile,
+    pressure = false,
+): [number, number, number][] => {
+    const validFixes = igc.fixes.filter((fix) => fix.valid);
+    if (pressure)
+        return validFixes.map(
+            (fix) => [
+                fix.longitude,
+                fix.latitude,
+                fix.pressureAltitude ?? 0,
+            ],
+        );
+    else
+        return validFixes.map(
+            (fix) => [
+                fix.longitude,
+                fix.latitude,
+                fix.gpsAltitude ?? 0,
+            ],
+        );
+};
+
+
+
+
+/**
+ * Extract array of [lon, lat, alt, time-ISO-8601] positions from igc file object.
+ */
+export const extract4DTrack = (
+    igc: IGCFile,
+    pressure = false,
+): [number, number, number, string][] => {
+    const validFixes = igc.fixes.filter((fix) => fix.valid);
+    if (pressure)
+        return validFixes.map(
+            (fix) => [
+                fix.longitude,
+                fix.latitude,
+                fix.pressureAltitude ?? 0,
+                fix.time,
+            ],
+        );
+    else
+        return validFixes.map(
+            (fix) => [
+                fix.longitude,
+                fix.latitude,
+                fix.gpsAltitude ?? 0,
+                fix.time,
+            ],
+        );
+};
