@@ -112,6 +112,79 @@ Open `.vscode/otrails.code-workspace` file.
 
 
 
+## variables interface
+
+For code-independent variables store (e.g. directory names, hosts, ports,
+passwords, etc.) this project uses simple `key-val` mechanism implemented as
+[small set of functions](../packages/common/scripts/vars.js) operating on
+a single **JSON** file (`data/vars.json`). These variables are meant to be
+customizable between environments and - depending on particular scenario - can
+be baked into `dist` output files during build process or read dynamically.
+
+* list all variables
+    ```
+    yarn vars
+    ```
+* add
+    ```
+    yarn vars set [KEY] [VAL]
+    ```
+* remove
+    ```
+    yarn vars del [KEY]
+    ```
+
+<br />
+
+
+
+
+## setup & workflow
+
+1. **Virtual Environment**:
+   ```bash
+   . ./.venv
+   ```
+   *Run this once per terminal session.*
+
+2. **Variables Management** (project-specific):
+   - List: `yarn vars`
+   - Set: `yarn vars set [KEY] [VAL]`
+   - Delete: `yarn vars del [KEY]`
+
+3. **Database Setup**:
+   - create/start PostGIS container using `podman` (see [postgres](`./postgres.md`)).
+   - set database access variables, e.g.:
+    ```bash
+    yarn vars set dbHost localhost:5432
+    yarn vars set dbName otrails
+    yarn vars set dbUser robot
+    yarn vars set dbPass robot
+    ```
+
+### running the project - development mode
+
+- **CLI (data processing/management)**:
+    ```bash
+    yarn dev:cli   # continuous build mode
+    yarn cli <cmd> # execute a command
+    ```
+
+- **service (backend)**:
+    ```bash
+    yarn start:service:dev
+    ```
+
+- **web (frontend)**:
+    ```bash
+    yarn start:web:dev
+    ```
+
+<br />
+
+
+
+
 ## command line interface
 
 Basic tool for testing, prototyping, running tasks and interactive development
@@ -160,55 +233,6 @@ is maintained in [`packages/cli/`](../packages/cli/) project directory.
 
     Visit https://wchmurach.com.pl/
     ```
-
-<br />
-
-
-
-
-## variables interface
-
-For code-independent variables store (e.g. directory names, hosts, ports,
-passwords, etc.) this project uses simple `key-val` mechanism implemented as
-[small set of functions](../packages/common/scripts/vars.js) operating on
-a single **JSON** file (`data/vars.json`). These variables are meant to be
-customizable between environments and - depending on particular scenario - can
-be baked into `dist` output files during build process or read dynamically.
-
-* list all variables
-    ```
-    yarn vars
-    ```
-* add
-    ```
-    yarn vars set [KEY] [VAL]
-    ```
-* remove
-    ```
-    yarn vars del [KEY]
-    ```
-
-<br />
-
-
-
-
-## wrap up
-
-1) Set up database access variables, e.g.:
-
-    ```bash
-    yarn vars set dbHost localhost:5432
-    yarn vars set dbName otrails
-    yarn vars set dbUser robot
-    yarn vars set dbPass robot
-    ```
-
-2) Either run (in separate terminal) continuous build process (`yarn dev:cli`)
-    or build once (`yarn build:cli`).
-
-3) If the development environment is set properly, then invoking `cli hello`
-    command should succeed.
 
 ### example session
 
