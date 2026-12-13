@@ -112,8 +112,8 @@ export const processTcxes: CliAction<{
                     sport: tcx.sport,
                     begin_timestamp: beginTimestamp,
                     line: [
-                        "LINESTRING(",
-                        track.map(([lon, lat]) => `${lon} ${lat}`).join(", "),
+                        "LINESTRING ZM(",
+                        track.map(([lon, lat]) => `${lon} ${lat} 0 0`).join(", "),
                         ")",
                     ].join(""),
                 });

@@ -14,7 +14,7 @@ import { useMemory } from "~cli/setup/memory";
 import { info, infonl, oknl, progress, shoutnl } from "~common/lib/terminal";
 import { printError } from "~common/lib/error";
 import {
-    extract2DTrack,
+    extract4DTrack,
     extractBeginTimestamp,
     getIgcFilenames,
     parseIgcFile,
@@ -97,7 +97,7 @@ export const processIgcs: CliAction<{
                 if (!beginTimestamp) return;
 
                 // extract track from activity (only array of lon-lat pairs)
-                const track = extract2DTrack(igc);
+                const track = extract4DTrack(igc);
 
                 // skip empty tracks
                 if (track.length === 0) return;
@@ -111,8 +111,10 @@ export const processIgcs: CliAction<{
                     sport: !tandem ? "paragliding" : "tandem_paragliding",
                     begin_timestamp: beginTimestamp,
                     line: [
-                        "LINESTRING(",
-                        track.map(([lon, lat]) => `${lon} ${lat}`).join(", "),
+                        "LINESTRING ZM(",
+                        track.map(
+                            ([lon, lat, alt, t]) => `${lon} ${lat} ${alt} ${t}`,
+                        ).join(", "),
                         ")",
                     ].join(""),
                 });

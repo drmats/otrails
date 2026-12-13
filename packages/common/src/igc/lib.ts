@@ -92,12 +92,12 @@ export const extract3DTrack = (
 
 
 /**
- * Extract array of [lon, lat, alt, time-ISO-8601] positions from igc file object.
+ * Extract array of [lon, lat, alt, timestamp] positions from igc file object.
  */
 export const extract4DTrack = (
     igc: IGCFile,
     pressure = false,
-): [number, number, number, string][] => {
+): [number, number, number, number][] => {
     const validFixes = igc.fixes.filter((fix) => fix.valid);
     if (pressure)
         return validFixes.map(
@@ -105,7 +105,7 @@ export const extract4DTrack = (
                 fix.longitude,
                 fix.latitude,
                 fix.pressureAltitude ?? 0,
-                fix.time,
+                fix.timestamp,
             ],
         );
     else
@@ -114,7 +114,7 @@ export const extract4DTrack = (
                 fix.longitude,
                 fix.latitude,
                 fix.gpsAltitude ?? 0,
-                fix.time,
+                fix.timestamp,
             ],
         );
 };

@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS track.simple (
     activity_timestamp                   TIMESTAMPTZ,
     sport                                TEXT,
     begin_timestamp                      TIMESTAMPTZ,
-    line                                 GEOMETRY(Linestring, 4326)
+    line                                 GEOMETRY(LINESTRINGZM, 4326)
 );
 
 CREATE INDEX IF NOT EXISTS simple_created_at_idx

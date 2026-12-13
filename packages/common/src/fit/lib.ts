@@ -76,10 +76,10 @@ export const extractBeginTimestamp = (
 
 
 /**
- * Extract array of [lon, lat] positions from fit activity.
+ * Extract array of [lon, lat, alt, timestamp] positions from fit activity.
  */
-export const extractTrack = (activity: FitActivity): [number, number][] => {
-    const track: [number, number][] = [];
+export const extractTrack = (activity: FitActivity): [number, number, number, number][] => {
+    const track: [number, number, number, number][] = [];
 
     for (const session of activity.sessions) {
         if (session.laps) {
@@ -90,7 +90,12 @@ export const extractTrack = (activity: FitActivity): [number, number][] => {
                             isNumber(r.position_long) &&
                             isNumber(r.position_lat)
                         ) {
-                            track.push([r.position_long, r.position_lat]);
+                            track.push([
+                                r.position_long,
+                                r.position_lat,
+                                isNumber(r.enhanced_altitude) ? r.enhanced_altitude : 0,
+                                r.timestamp ? r.timestamp.getTime() : 0,
+                            ]);
                         }
                     }
                 }

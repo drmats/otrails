@@ -118,8 +118,10 @@ export const processFits: CliAction<{
                     sport: undefinedToNull(activity.sports[0]?.sport?.toLowerCase()),
                     begin_timestamp: beginTimestamp,
                     line: [
-                        "LINESTRING(",
-                        track.map(([lon, lat]) => `${lon} ${lat}`).join(", "),
+                        "LINESTRING ZM(",
+                        track.map(
+                            ([lon, lat, alt, t]) => `${lon} ${lat} ${alt} ${t}`,
+                        ).join(", "),
                         ")",
                     ].join(""),
                 });
