@@ -98,7 +98,7 @@ export const processTcxes: CliAction<{
                 // skip tcx-files without "start" event
                 if (!beginTimestamp) return;
 
-                // extract track from tcx object (only array of lon-lat pairs)
+                // extract track from tcx object (array of lon-lat-alt-timestamp tuples)
                 const track = extractTrack(tcx);
 
                 // skip empty tracks
@@ -113,7 +113,9 @@ export const processTcxes: CliAction<{
                     begin_timestamp: beginTimestamp,
                     line: [
                         "LINESTRING ZM(",
-                        track.map(([lon, lat]) => `${lon} ${lat} 0 0`).join(", "),
+                        track.map(
+                            ([lon, lat, alt, t]) => `${lon} ${lat} ${alt} ${t}`,
+                        ).join(", "),
                         ")",
                     ].join(""),
                 });

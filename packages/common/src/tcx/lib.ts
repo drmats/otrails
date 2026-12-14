@@ -108,14 +108,14 @@ export const extractBeginTimestamp = (
 
 
 /**
- * Extract array of [lon, lat] positions from tcx object.
+ * Extract array of [lon, lat, alt, timestamp] positions from tcx object.
  */
-export const extractTrack = (tcx: TcxObject): [number, number][] => {
-    const extractedTrack: [number, number][] = [];
+export const extractTrack = (tcx: TcxObject): [number, number, number, number][] => {
+    const extractedTrack: [number, number, number, number][] = [];
 
-    const trackpointToLonLat = (
+    const trackpointToPosition = (
         trackpoint: unknown,
-    ): [number, number] | undefined => {
+    ): [number, number, number, number] | undefined => {
         if (
             isComplexRecord(trackpoint) &&
             isArray(trackpoint.Position) &&
@@ -128,7 +128,24 @@ export const extractTrack = (tcx: TcxObject): [number, number][] => {
             const
                 lon = Number(trackpoint.Position[0].LongitudeDegrees[0]),
                 lat = Number(trackpoint.Position[0].LatitudeDegrees[0]);
-            if (isNumber(lon) && isNumber(lat)) return [lon, lat];
+            if (isNumber(lon) && isNumber(lat)) {
+                const
+                    altCandidate =
+                        isArray(trackpoint.AltitudeMeters) &&
+                        isString(trackpoint.AltitudeMeters[0])
+                            ? Number(trackpoint.AltitudeMeters[0])
+                            : 0,
+                    alt = isNumber(altCandidate) ? altCandidate : 0;
+
+                let timestamp = 0;
+                if (isArray(trackpoint.Time) && isString(trackpoint.Time[0])) {
+                    const tsCandidate = new Date(trackpoint.Time[0]);
+                    if (isValidDate(tsCandidate))
+                        timestamp = tsCandidate.getTime();
+                }
+
+                return [lon, lat, alt, timestamp];
+            }
         }
         return undefined;
     };
@@ -139,8 +156,8 @@ export const extractTrack = (tcx: TcxObject): [number, number][] => {
                 for (const track of lap.Track) {
                     if (isComplexRecord(track) && isArray(track.Trackpoint)) {
                         for (const trackpoint of track.Trackpoint) {
-                            const lonlat = trackpointToLonLat(trackpoint);
-                            if (lonlat) extractedTrack.push(lonlat);
+                            const position = trackpointToPosition(trackpoint);
+                            if (position) extractedTrack.push(position);
                         }
                     }
                 }

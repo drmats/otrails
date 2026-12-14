@@ -103,7 +103,7 @@ export const processFits: CliAction<{
                 // skip fit-files without "start" event
                 if (!beginTimestamp) return;
 
-                // extract track from activity (only array of lon-lat pairs)
+                // extract track from activity
                 const track = extractTrack(activity);
 
                 // skip empty tracks
