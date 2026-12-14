@@ -20,7 +20,9 @@ y (v) AS (VALUES ($<y>)),
 
 -- tracks intersecting requested coordinate (precomputed)
 intersecting_track AS (
-    SELECT track.simple.*
+    SELECT
+        track.simple.*,
+        ST_Force2D(track.simple.line) AS line2D
     FROM track.simple
         INNER JOIN tile.track_mvt_intersection
             ON track.simple.id = tile.track_mvt_intersection.track_id
@@ -33,9 +35,9 @@ intersecting_track AS (
 -- transformed and clipped track geometries with attributes
 track_geometry AS (
     SELECT
-        ST_SimplifyPreserveTopology (
+        ST_SimplifyPreserveTopology(
             ST_AsMVTGeom(
-                ST_Transform(intersecting_track.line, 3857),
+                ST_Transform(intersecting_track.line2D, 3857),
                 ST_TileEnvelope(
                     (SELECT v FROM z),
                     (SELECT v FROM x),
@@ -59,7 +61,7 @@ track_geometry AS (
 point_geometry AS (
     SELECT
         ST_AsMVTGeom(
-            ST_Transform(ST_StartPoint(intersecting_track.line), 3857),
+            ST_Transform(ST_StartPoint(intersecting_track.line2D), 3857),
             ST_TileEnvelope(
                 (SELECT v FROM z),
                 (SELECT v FROM x),

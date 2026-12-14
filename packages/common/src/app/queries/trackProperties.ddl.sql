@@ -19,7 +19,7 @@ DROP VIEW IF EXISTS track.simplified CASCADE;
 CREATE VIEW track.simplified AS (
     SELECT
         track.simple.id AS track_id,
-        ST_Simplify(track.simple.line, 0.0001) AS track
+        ST_Simplify(ST_Force2D(track.simple.line), 0.0001) AS track
     FROM track.simple
 );
 
