@@ -100,14 +100,48 @@ yarn () {
         node:20 yarn "$@"
 }
 
+# connection settings from the "vars" subsystem
+# prints host, port, dbname, user and password - one per line
+_otrails_db_vars () {
+    podman run --rm \
+        -v "$PROJECT_ROOT":"$VIRTUAL_ROOT" \
+        -w "$VIRTUAL_ROOT" \
+        node:20 node -e '
+            const { execFileSync } = require("child_process");
+            const get = (k) => execFileSync(
+                "node", ["packages/common/scripts/vars.js", "get", k]
+            ).toString().trim();
+            const hp = get("dbHost"), i = hp.lastIndexOf(":");
+            for (const s of [
+                i > 0 ? hp.slice(0, i) : hp,
+                i > 0 ? hp.slice(i + 1) : "",
+                get("dbName"), get("dbUser"), get("dbPass"),
+            ]) console.log(s);
+        ' </dev/null
+}
+
 # psql
 unset -f psql >/dev/null 2>&1
 alias psql 2>/dev/null >/dev/null && unalias psql || true
 psql () {
+    local _out _h _p _n _u _w
     _set_tty_flags
-    podman exec \
-        $_TTY_FLAGS \
-        otrails-postgis psql "$@"
+    if _out=$(_otrails_db_vars); then
+        { IFS= read -r _h; IFS= read -r _p; IFS= read -r _n; \
+          IFS= read -r _u; IFS= read -r _w; } <<< "$_out"
+        [ -n "$_p" ] || _p=5432
+        PGHOST="$_h" PGPORT="$_p" PGDATABASE="$_n" \
+        PGUSER="$_u" PGPASSWORD="$_w" \
+        podman exec \
+            $_TTY_FLAGS \
+            -e PGHOST -e PGPORT -e PGDATABASE -e PGUSER -e PGPASSWORD \
+            otrails-postgis psql "$@"
+    else
+        echo "psql: cannot read connection settings from vars" >&2
+        podman exec \
+            $_TTY_FLAGS \
+            otrails-postgis psql "$@"
+    fi
 }
 
 # otrails-cli
@@ -130,6 +164,7 @@ exit() {
     unset -f npm >/dev/null 2>&1
     unset -f npx >/dev/null 2>&1
     unset -f yarn >/dev/null 2>&1
+    unset -f _otrails_db_vars >/dev/null 2>&1
     unset -f psql >/dev/null 2>&1
     unset -f cli >/dev/null 2>&1
     unset -f exit >/dev/null 2>&1
