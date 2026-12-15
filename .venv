@@ -33,6 +33,14 @@ done
 # modify PS1 to indicate that venv is active
 PS1="(.venv) $_ORIGINAL_PS1"
 
+# allocate a TTY only when attached to a terminal
+# (lets scripts and non-interactive callers,
+# e.g. AI agents, use the commands below)
+_set_tty_flags () {
+    _TTY_FLAGS=-i
+    if [ -t 0 ] && [ -t 1 ]; then _TTY_FLAGS=-it; fi
+}
+
 # paths
 PROJECT_ROOT=$(pwd)
 VIRTUAL_ROOT="/usr/src/app"
@@ -41,8 +49,9 @@ VIRTUAL_ROOT="/usr/src/app"
 unset -f node >/dev/null 2>&1
 alias node 2>/dev/null >/dev/null && unalias node || true
 node () {
+    _set_tty_flags
     podman run \
-        -it --rm \
+        $_TTY_FLAGS --rm \
         --net host \
         -v $(pwd):"$VIRTUAL_ROOT" \
         -w "$VIRTUAL_ROOT" \
@@ -53,9 +62,10 @@ node () {
 unset -f npm >/dev/null 2>&1
 alias npm 2>/dev/null >/dev/null && unalias npm || true
 npm () {
+    _set_tty_flags
     RP=$(realpath --relative-to="$PROJECT_ROOT" $(pwd))
     podman run \
-        -it --rm \
+        $_TTY_FLAGS --rm \
         --net host \
         -v "$PROJECT_ROOT":"$VIRTUAL_ROOT" \
         -w "$VIRTUAL_ROOT"/"$RP" \
@@ -66,9 +76,10 @@ npm () {
 unset -f npx >/dev/null 2>&1
 alias npx 2>/dev/null >/dev/null && unalias npx || true
 npx () {
+    _set_tty_flags
     RP=$(realpath --relative-to="$PROJECT_ROOT" $(pwd))
     podman run \
-        -it --rm \
+        $_TTY_FLAGS --rm \
         --net host \
         -v "$PROJECT_ROOT":"$VIRTUAL_ROOT" \
         -w "$VIRTUAL_ROOT"/"$RP" \
@@ -79,9 +90,10 @@ npx () {
 unset -f yarn >/dev/null 2>&1
 alias yarn 2>/dev/null >/dev/null && unalias yarn || true
 yarn () {
+    _set_tty_flags
     RP=$(realpath --relative-to="$PROJECT_ROOT" $(pwd))
     podman run \
-        -it --rm \
+        $_TTY_FLAGS --rm \
         --net host \
         -v "$PROJECT_ROOT":"$VIRTUAL_ROOT" \
         -w "$VIRTUAL_ROOT"/"$RP" \
@@ -92,8 +104,9 @@ yarn () {
 unset -f psql >/dev/null 2>&1
 alias psql 2>/dev/null >/dev/null && unalias psql || true
 psql () {
+    _set_tty_flags
     podman exec \
-        -it \
+        $_TTY_FLAGS \
         otrails-postgis psql "$@"
 }
 
@@ -109,8 +122,10 @@ cli () {
 exit() {
     PS1="$_ORIGINAL_PS1"
     unset _ORIGINAL_PS1
+    unset _TTY_FLAGS
     unset PROJECT_ROOT
     unset VIRTUAL_ROOT
+    unset -f _set_tty_flags >/dev/null 2>&1
     unset -f node >/dev/null 2>&1
     unset -f npm >/dev/null 2>&1
     unset -f npx >/dev/null 2>&1
