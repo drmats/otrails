@@ -25,7 +25,7 @@ run(async () => {
     configureVariables();
 
     // database configuration
-    configureDatabase();
+    await configureDatabase();
 
     // termination configuration
     configureTermination();

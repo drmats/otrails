@@ -24,7 +24,7 @@ import { errnl } from "~common/lib/terminal";
 /**
  * PostgreSQL database configuration.
  */
-export default function configureDatabase (): void {
+export default async function configureDatabase (): Promise<void> {
 
     // app objects
     const { vars } = useMemory();
@@ -56,6 +56,11 @@ export default function configureDatabase (): void {
 
         // QueryFiles linking helper with memoization
         sql = sqlMemo();
+
+    // optimizations
+    await db.query("SET jit = off");
+    await db.query("SET max_parallel_workers_per_gather = 0");
+    await db.query("SET work_mem = '128MB'");
 
     // share application-specific variables
     share({ pgp, db, sql });
