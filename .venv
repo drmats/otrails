@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 
 # @license BSD-2-Clause
 # @copyright Mat. 2024-present
@@ -7,8 +7,6 @@
 
 
 
-# save current PS1
-_ORIGINAL_PS1="$PS1"
 
 # ensure sourcing
 if [ "${BASH_SOURCE-}" = "$0" ]; then
@@ -16,6 +14,9 @@ if [ "${BASH_SOURCE-}" = "$0" ]; then
     echo "\$ . $0" >&2
     exit 8
 fi
+
+# save current prompt
+_ORIGINAL_PS1="$PS1"
 
 # check coreutils dependencies
 for dependency in "pwd" "alias" "unalias" "realpath"; do
@@ -30,8 +31,25 @@ for dependency in "pwd" "alias" "unalias" "realpath"; do
     fi
 done
 
-# modify PS1 to indicate that venv is active
-PS1="(.venv) $_ORIGINAL_PS1"
+# prompt integration
+_otrails_venv_prompt() {
+    PS1="\[\033[1;38;5;15;48;5;22m\] (.v) \[\033[0m\]${PS1}"
+}
+
+# detect Powerline Bash integration
+if [[ "${PROMPT_COMMAND-}" == *"_powerline_set_prompt"* ]]; then
+    _VENV_POWERLINE=1
+    _ORIGINAL_PROMPT_COMMAND="${PROMPT_COMMAND-}"
+    # run after Powerline generates PS1
+    if [[ -n "$PROMPT_COMMAND" ]]; then
+        PROMPT_COMMAND+=$'\n'
+    fi
+    PROMPT_COMMAND+="_otrails_venv_prompt"
+else
+    _VENV_POWERLINE=0
+    # standard Bash prompt
+    PS1="(.venv) ${PS1}"
+fi
 
 # allocate a TTY only when attached to a terminal
 # (lets scripts and non-interactive callers,
@@ -40,23 +58,33 @@ _set_tty_flags () {
     _TTY_FLAGS=-i
     if [ -t 0 ] && [ -t 1 ]; then _TTY_FLAGS=-it; fi
 }
+export -f _set_tty_flags
+
+
+
 
 # paths
-PROJECT_ROOT=$(pwd)
-VIRTUAL_ROOT="/usr/src/app"
+export PROJECT_ROOT=$(pwd)
+export VIRTUAL_ROOT="/usr/src/app"
+
+
+
 
 # node
 unset -f node >/dev/null 2>&1
 alias node 2>/dev/null >/dev/null && unalias node || true
 node () {
     _set_tty_flags
+    local RP
+    RP=$(realpath --relative-to="$PROJECT_ROOT" "$PWD")
     podman run \
         $_TTY_FLAGS --rm \
         --net host \
-        -v $(pwd):"$VIRTUAL_ROOT" \
-        -w "$VIRTUAL_ROOT" \
+        -v "$PROJECT_ROOT":"$VIRTUAL_ROOT" \
+        -w "$VIRTUAL_ROOT/$RP" \
         node:20 node "$@"
 }
+export -f node
 
 # npm
 unset -f npm >/dev/null 2>&1
@@ -71,6 +99,7 @@ npm () {
         -w "$VIRTUAL_ROOT"/"$RP" \
         node:20 npm "$@"
 }
+export -f npm
 
 # npx
 unset -f npx >/dev/null 2>&1
@@ -85,6 +114,7 @@ npx () {
         -w "$VIRTUAL_ROOT"/"$RP" \
         node:20 npx "$@"
 }
+export -f npx
 
 # yarn
 unset -f yarn >/dev/null 2>&1
@@ -99,6 +129,7 @@ yarn () {
         -w "$VIRTUAL_ROOT"/"$RP" \
         node:20 yarn "$@"
 }
+export -f yarn
 
 # connection settings from the "vars" subsystem
 # prints host, port, dbname, user and password - one per line
@@ -119,6 +150,7 @@ _otrails_db_vars () {
             ]) console.log(s);
         ' </dev/null
 }
+export -f _otrails_db_vars
 
 # psql
 unset -f psql >/dev/null 2>&1
@@ -143,6 +175,7 @@ psql () {
             otrails-postgis psql "$@"
     fi
 }
+export -f psql
 
 # otrails-cli
 unset -f cli >/dev/null 2>&1
@@ -151,14 +184,28 @@ cli () {
     node --trace-deprecation --title=otrails-cli \
         "$VIRTUAL_ROOT"/packages/cli/dist/otrails-cli.js "$@"
 }
+export -f cli
+
+
+
 
 # deactivate venv
-exit() {
-    PS1="$_ORIGINAL_PS1"
+deactivate() {
+    if [[ "$_VENV_POWERLINE" == "1" ]]; then
+        PROMPT_COMMAND="$_ORIGINAL_PROMPT_COMMAND"
+    else
+        PS1="$_ORIGINAL_PS1"
+    fi
+
     unset _ORIGINAL_PS1
+    unset _ORIGINAL_PROMPT_COMMAND
+    unset _VENV_POWERLINE
     unset _TTY_FLAGS
     unset PROJECT_ROOT
     unset VIRTUAL_ROOT
+
+    unset -f deactivate >/dev/null 2>&1
+    unset -f _otrails_venv_prompt >/dev/null 2>&1
     unset -f _set_tty_flags >/dev/null 2>&1
     unset -f node >/dev/null 2>&1
     unset -f npm >/dev/null 2>&1
