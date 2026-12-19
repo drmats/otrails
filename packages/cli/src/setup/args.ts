@@ -8,20 +8,21 @@
 import yargs from "yargs/yargs";
 import { hideBin } from "yargs/helpers";
 
-import { emptyObject } from "~common/lib/type";
 import { bakeTiles } from "~cli/actions/bakeTiles";
 import { dbSize } from "~cli/actions/dbSize";
+import { deriveTileLines } from "~cli/actions/deriveTileLines";
 import { devConsole } from "~cli/actions/dev";
+import { emptyObject } from "~common/lib/type";
 import { extractGarminData } from "~cli/actions/extractGarminData";
-import { fetchImages } from "~cli/actions/fetchImages";
+import { fetchGarminImages } from "~cli/actions/fetchGarminImages";
 import { hello } from "~cli/actions/hello";
 import { ingestGarminData } from "~cli/actions/ingestGarminData";
 import { initAllProxyTiles } from "~cli/actions/initAllProxyTiles";
 import { initProxyTiles } from "~cli/actions/initProxyTiles";
 import { prepareBaseMaps } from "~cli/actions/prepareBaseMaps";
 import { processFits } from "~cli/actions/processFits";
+import { processGarminSummaries } from "~cli/actions/processGarminSummaries";
 import { processIgcs } from "~cli/actions/processIgcs";
-import { processSummaries } from "~cli/actions/processSummaries";
 import { processTcxes } from "~cli/actions/processTcxes";
 import { setupViews } from "~cli/actions/setupViews";
 import { wipeAllData } from "~cli/actions/wipeAllData";
@@ -99,9 +100,9 @@ export default async function configureArgsParser (): Promise<void> {
             extractGarminData,
         )
 
-        // image retriever
+        // garmin image retriever
         .command(
-            "fetch-images [userShortId]",
+            "fetch-garmin-images [userShortId]",
             "(2) fetch all export-data images",
             {
                 userShortId: {
@@ -109,20 +110,20 @@ export default async function configureArgsParser (): Promise<void> {
                     describe: "data subfolder",
                 },
             },
-            fetchImages,
+            fetchGarminImages,
         )
 
         // summarized activities processor
         .command(
-            "process-summaries [userShortId]",
-            "(3) process summarized activities",
+            "process-garmin-summaries [userShortId]",
+            "(3) process garmin summarized activities",
             {
                 userShortId: {
                     type: "string",
                     describe: "data subfolder",
                 },
             },
-            processSummaries,
+            processGarminSummaries,
         )
 
         // tcx-file activities processor
@@ -195,10 +196,18 @@ export default async function configureArgsParser (): Promise<void> {
             async (args) => await processIgcs(args),
         )
 
+        // tracks preprocessor
+        .command(
+            "derive-tile-lines",
+            "derive tile lines from database tracks",
+            emptyObject,
+            deriveTileLines,
+        )
+
         // database views
         .command(
             "setup-views",
-            "database views setup",
+            "pre-bake database views setup (tile coverage)",
             emptyObject,
             setupViews,
         )

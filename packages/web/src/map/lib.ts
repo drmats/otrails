@@ -8,6 +8,7 @@ import throttle from "lodash.throttle";
 
 import type { MapViewport } from "~web/map/types";
 import { SPA_HASH_UPDATE_TRESHOLD } from "~web/router/constants";
+import type { Point3D } from "~common/geo/type";
 import { format } from "~common/lib/string";
 
 
@@ -96,11 +97,11 @@ export const mapViewportToString = (
 export const stringToCoords = (
     input: string,
     opts?: { sep?: string },
-): [number, number, number] => {
+): Point3D => {
     const s = opts?.sep ?? ",";
     const candidate = input.split(s).map(Number);
     if (candidate.length === 3 && candidate.every(c => !Number.isNaN(c))) {
-        return candidate as [number, number, number];
+        return candidate as Point3D;
     } else {
         throw new Error("hashStringToCoords(): conversion is not possible");
     }
@@ -113,7 +114,7 @@ export const stringToCoords = (
  * Array of coordinates [lat, lon, zoom] to MapViewport conversion.
  */
 export const coordsToMapViewport = (
-    coords: [number, number, number],
+    coords: Point3D,
 ): Partial<MapViewport> => ({
     latitude: coords[0],
     longitude: coords[1],

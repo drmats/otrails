@@ -36,8 +36,8 @@ import { ensureDirectory, isFile, readJSON } from "~common/lib/fs";
 import { get, collectData } from "~common/lib/http";
 import { sha256 } from "~common/lib/uuid";
 
-import imageDdlQuery from "~common/app/queries/image.ddl.sql";
-import imageInsertQuery from "~common/app/queries/image.insert.sql";
+import garminImageDdlQuery from "~common/app/queries/garminImage.ddl.sql";
+import garminImageInsertQuery from "~common/app/queries/garminImage.insert.sql";
 
 
 
@@ -68,7 +68,7 @@ const imageFilename = (url: string, imageId?: string): string =>
 /**
  * Fetch all export-data images.
  */
-export const fetchImages: CliAction<{
+export const fetchGarminImages: CliAction<{
     userShortId?: string;
 }> = async ({ userShortId }) => {
 
@@ -102,7 +102,7 @@ export const fetchImages: CliAction<{
                 .map((f) => join(fitnessDir, f));
 
         // ensure presence of image data table
-        await db.none(sql(imageDdlQuery));
+        await db.none(sql(garminImageDdlQuery));
 
         // ensure image files destination directory
         const imagesDir = join(extractDir, exportDataStructure.imagesDir);
@@ -118,7 +118,7 @@ export const fetchImages: CliAction<{
 
             // insert metadata into database (ignore errors/conflicts)
             await db.one(
-                sql(imageInsertQuery),
+                sql(garminImageInsertQuery),
                 activityImageToSqlParams(userShortId, result.value.meta),
             ).catch(() => { /* no-op */ });
 

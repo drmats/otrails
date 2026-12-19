@@ -9,9 +9,9 @@ import type { CliAction } from "~common/framework/actions";
 import { printError } from "~common/lib/error";
 import { oknl } from "~common/lib/terminal";
 import { extractGarminData } from "~cli/actions/extractGarminData";
-import { fetchImages } from "~cli/actions/fetchImages";
+import { fetchGarminImages } from "~cli/actions/fetchGarminImages";
 import { processFits } from "~cli/actions/processFits";
-import { processSummaries } from "~cli/actions/processSummaries";
+import { processGarminSummaries } from "~cli/actions/processGarminSummaries";
 import { processTcxes } from "~cli/actions/processTcxes";
 
 
@@ -28,8 +28,8 @@ export const ingestGarminData: CliAction<{
     try {
 
         await extractGarminData({ zipFileName, userShortId });
-        await fetchImages({ userShortId });
-        await processSummaries({ userShortId });
+        await fetchGarminImages({ userShortId });
+        await processGarminSummaries({ userShortId });
         await processTcxes({ userShortId });
         await processFits({ userShortId });
 

@@ -30,8 +30,10 @@ import type { ComplexValue } from "~common/lib/type";
 import { readJSON } from "~common/lib/fs";
 import { isComplexRecord } from "~common/lib/struct";
 
-import summarizedActivityDdlQuery from "~common/app/queries/summarizedActivity.ddl.sql";
-import summarizedActivityInsertQuery from "~common/app/queries/summarizedActivity.insert.sql";
+import garminSummarizedActivityDdlQuery
+    from "~common/app/queries/garminSummarizedActivity.ddl.sql";
+import garminSummarizedActivityInsertQuery
+    from "~common/app/queries/garminSummarizedActivity.insert.sql";
 
 
 
@@ -49,9 +51,9 @@ const DEFAULT_POOL_SIZE = 32;
 
 
 /**
- * Process summarized activities.
+ * Process garmin summarized activities.
  */
-export const processSummaries: CliAction<{
+export const processGarminSummaries: CliAction<{
     userShortId?: string;
 }> = async ({ userShortId }) => {
 
@@ -85,7 +87,7 @@ export const processSummaries: CliAction<{
                 .map((f) => join(fitnessDir, f));
 
         // ensure presence of summarized activity data table
-        await db.none(sql(summarizedActivityDdlQuery));
+        await db.none(sql(garminSummarizedActivityDdlQuery));
 
         // process summaries file-by-file
         await map(summaryFilenames) (async (summaryFilename) => {
@@ -129,7 +131,7 @@ export const processSummaries: CliAction<{
                 await pool.exec(async () => {
                     // insert summarized activity into database
                     await db.one(
-                        sql(summarizedActivityInsertQuery),
+                        sql(garminSummarizedActivityInsertQuery),
                         summarizedActivityToSqlParams(
                             userShortId, summarizedActivity,
                         ),

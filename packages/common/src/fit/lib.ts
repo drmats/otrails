@@ -7,6 +7,7 @@ import { readFile } from "node:fs/promises";
 import FitParser, { type FitActivity, type FitObject } from "fit-file-parser";
 import { isNumber } from "@xcmats/js-toolbox/type";
 
+import type { Point4D } from "~common/geo/type";
 import { getExtFilenames } from "~common/lib/fs";
 import { isValidDate } from "~common/lib/time";
 
@@ -78,8 +79,8 @@ export const extractBeginTimestamp = (
 /**
  * Extract array of [lon, lat, alt, timestamp] positions from fit activity.
  */
-export const extractTrack = (activity: FitActivity): [number, number, number, number][] => {
-    const track: [number, number, number, number][] = [];
+export const extractTrack = (activity: FitActivity): Point4D[] => {
+    const track: Point4D[] = [];
 
     for (const session of activity.sessions) {
         if (session.laps) {

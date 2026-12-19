@@ -23,6 +23,6 @@ VALUES (
     $<activity_timestamp>,
     $<sport>,
     $<begin_timestamp>,
-    $<line>
+    ST_GeomFromText($<wkt>, 4979)
 )
 RETURNING *;

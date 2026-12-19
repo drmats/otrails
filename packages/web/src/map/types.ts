@@ -5,6 +5,7 @@
  * @copyright Mat. 2020-present
  */
 
+import type { Point2D } from "~common/geo/type";
 import type { PlainRecord } from "~common/lib/struct";
 
 
@@ -39,8 +40,8 @@ export type MapDimensions = {
  * Active map selection.
  */
 export type MapSelection = {
-    point: [number, number];
-    lngLat: [number, number];
+    point: Point2D;
+    lngLat: Point2D;
     features: {
         id?: number | string;
         properties: PlainRecord;

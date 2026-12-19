@@ -13,7 +13,13 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 
 
--- ...
+-- source of truth for all tracks.
+--
+-- line: LINESTRING ZM, EPSG:4979
+--   x, y -- lon, lat (WGS84, degrees)
+--   z    -- height above the WGS84 ELLIPSOID (m); the ingest pipeline
+--           converts every source to this datum, so all rows agree
+--   m    -- timestamp, epoch milliseconds
 CREATE TABLE IF NOT EXISTS track.simple (
     id                                   SERIAL         PRIMARY KEY NOT NULL,
     created_at                           TIMESTAMPTZ    NOT NULL DEFAULT now(),
@@ -23,8 +29,14 @@ CREATE TABLE IF NOT EXISTS track.simple (
     activity_timestamp                   TIMESTAMPTZ,
     sport                                TEXT,
     begin_timestamp                      TIMESTAMPTZ,
-    line                                 GEOMETRY(LINESTRINGZM, 4326)
+    line                                 GEOMETRY(LINESTRINGZM, 4979)
 );
+
+COMMENT ON COLUMN track.simple.line IS $comment$
+x, y = lon,lat (WGS84);
+z = height [m] above the WGS84 ellipsoid (EPSG:4979);
+m = epoch [ms];
+$comment$;
 
 CREATE INDEX IF NOT EXISTS simple_created_at_idx
     ON track.simple USING brin (created_at);

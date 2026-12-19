@@ -7,6 +7,7 @@ import { readFile } from "node:fs/promises";
 import { parseStringPromise } from "xml2js";
 import { isArray, isNumber, isString } from "@xcmats/js-toolbox/type";
 
+import type { Point4D } from "~common/geo/type";
 import { getExtFilenames } from "~common/lib/fs";
 import {
     isComplexRecord,
@@ -110,12 +111,12 @@ export const extractBeginTimestamp = (
 /**
  * Extract array of [lon, lat, alt, timestamp] positions from tcx object.
  */
-export const extractTrack = (tcx: TcxObject): [number, number, number, number][] => {
-    const extractedTrack: [number, number, number, number][] = [];
+export const extractTrack = (tcx: TcxObject): Point4D[] => {
+    const extractedTrack: Point4D[] = [];
 
     const trackpointToPosition = (
         trackpoint: unknown,
-    ): [number, number, number, number] | undefined => {
+    ): Point4D | undefined => {
         if (
             isComplexRecord(trackpoint) &&
             isArray(trackpoint.Position) &&

@@ -20,6 +20,7 @@
         "better-sqlite3": "9.4.0",
         "chalk": "4.1.2",
         "fd-slicer": "1.1.0",
+        "geotiff": "3.0.5",
         "mem-box": "1.1.0",
         "pg-promise": "11.5.4",
         "pg": "8.11.3",

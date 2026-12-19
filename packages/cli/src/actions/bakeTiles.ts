@@ -9,7 +9,11 @@ import { join } from "node:path";
 import zlib from "node:zlib";
 import { promisify } from "node:util";
 import BetterSqlite3 from "better-sqlite3";
-import { PromisePoolResult, map, promisePool } from "@xcmats/js-toolbox/async";
+import {
+    type PromisePoolResult,
+    map,
+    promisePool,
+} from "@xcmats/js-toolbox/async";
 import { isString } from "@xcmats/js-toolbox/type";
 
 import type { CliAction } from "~common/framework/actions";
@@ -28,14 +32,14 @@ import type { MBTile, MBTileCoords } from "~common/mbtiles/type";
 import { ensureSchema, metaInserter, tileInserter } from "~common/mbtiles/lib";
 import { isoNow } from "~common/lib/time";
 
-import mvtEnvelopesGetQuery from "~common/app/queries/mvtEnvelopes.get.sql";
-import mvtGetQuery from "~common/app/queries/mvt.get.sql";
+import tileMvtEnvelopesGetQuery from "~common/app/queries/tileMvtEnvelopes.get.sql";
+import tileMvtGetQuery from "~common/app/queries/tileMvt.get.sql";
 
 
 
 
 // max tile zoom level
-const MAX_ZOOM = 16;
+const MAX_ZOOM = 14;
 
 
 
@@ -47,7 +51,7 @@ type TileOk = { tile: MBTile };
 type TileErr = { coords: MBTileCoords; error: unknown };
 
 // promise pool size (request parallelization)
-const DEFAULT_POOL_SIZE = 32;
+const DEFAULT_POOL_SIZE = 8;
 
 
 
@@ -91,7 +95,7 @@ export const bakeTiles: CliAction = async () => {
             insertMeta({ name: "version", value: "1" });
             insertMeta({ name: "type", value: "overlay" });
             insertMeta({ name: "bounds", value: "-180.0,-85.0,180.0,85.0" });
-            insertMeta({ name: "center", value: "50.6707772,16.2072538,14" });
+            insertMeta({ name: "center", value: "16.2072538,50.6707772,14" });
             insertMeta({ name: "minzoom", value: "0" });
             insertMeta({ name: "maxzoom", value: String(MAX_ZOOM) });
             insertMeta({ name: "generator", value: "otrails-cli" });
@@ -111,6 +115,21 @@ export const bakeTiles: CliAction = async () => {
                                 "user_short_id": "String",
                                 "begin_timestamp": "String",
                                 "track_name": "String",
+                            },
+                        },
+                        {
+                            "id": "otrails-track-profile",
+                            "description": [
+                                "Elevation/time profile of a recorded track:",
+                                "x = altitude in centimetres over EGM2008,",
+                                "y = seconds since base_timestamp.",
+                            ].join(" \n"),
+                            "minzoom": 0,
+                            "maxzoom": MAX_ZOOM,
+                            "fields": {
+                                "activity_type": "String",
+                                "user_short_id": "String",
+                                "base_timestamp": "Integer",
                             },
                         },
                         {
@@ -154,7 +173,7 @@ export const bakeTiles: CliAction = async () => {
 
                 // get list of tile coordinates per zoom level
                 const coords = await db.many<{ x: number; y: number }>(
-                    sql(mvtEnvelopesGetQuery), { z },
+                    sql(tileMvtEnvelopesGetQuery), { z },
                 );
 
                 // schedule rendering of tile for each coordinate
@@ -168,7 +187,7 @@ export const bakeTiles: CliAction = async () => {
                     const tileResult = await pool.exec(async () => {
                         // spawn request
                         const tile = await db.many<{ layer: Buffer }>(
-                            sql(mvtGetQuery), { z, x, y },
+                            sql(tileMvtGetQuery), { z, x, y },
                         );
 
                         // merge layers and compress

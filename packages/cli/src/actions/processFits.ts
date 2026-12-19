@@ -14,6 +14,7 @@ import { exportDataStructure } from "~common/app/models/garmin";
 import { useMemory } from "~cli/setup/memory";
 import { info, infonl, oknl, progress, shoutnl } from "~common/lib/terminal";
 import { printError } from "~common/lib/error";
+import { toLinestringZm } from "~common/geo/tools";
 import {
     containData,
     extractBeginTimestamp,
@@ -22,9 +23,9 @@ import {
     parseFitFile,
 } from "~common/fit/lib";
 
-import simpleTrackCheckQuery from "~common/app/queries/simpleTrack.check.sql";
-import simpleTrackDdlQuery from "~common/app/queries/simpleTrack.ddl.sql";
-import simpleTrackInsertQuery from "~common/app/queries/simpleTrack.insert.sql";
+import trackSimpleCheckQuery from "~common/app/queries/trackSimple.check.sql";
+import trackSimpleDdlQuery from "~common/app/queries/trackSimple.ddl.sql";
+import trackSimpleInsertQuery from "~common/app/queries/trackSimple.insert.sql";
 
 
 
@@ -65,7 +66,7 @@ export const processFits: CliAction<{
                 .map((f) => join(tracksDir, f));
 
         // ensure the presence of simple track data table
-        await db.none(sql(simpleTrackDdlQuery));
+        await db.none(sql(trackSimpleDdlQuery));
 
         // process fit files file-by-file
         info("number of fit files: "); shoutnl(fitFilenames.length);
@@ -83,7 +84,7 @@ export const processFits: CliAction<{
                 // (parsing big files is time-consuming, so we can avoid it)
                 const { track_found: trackFound } =
                     await db.one<{ track_found: boolean }>(
-                        sql(simpleTrackCheckQuery),
+                        sql(trackSimpleCheckQuery),
                         { source_name: sourceName },
                     );
 
@@ -110,20 +111,14 @@ export const processFits: CliAction<{
                 if (track.length === 0) return;
 
                 // insert track as a linestring
-                await db.one(sql(simpleTrackInsertQuery), {
+                await db.one(sql(trackSimpleInsertQuery), {
                     user_short_id: userShortId,
                     source_type: "fit",
                     source_name: sourceName,
                     activity_timestamp: undefinedToNull(activity.timestamp),
                     sport: undefinedToNull(activity.sports[0]?.sport?.toLowerCase()),
                     begin_timestamp: beginTimestamp,
-                    line: [
-                        "LINESTRING ZM(",
-                        track.map(
-                            ([lon, lat, alt, t]) => `${lon} ${lat} ${alt} ${t}`,
-                        ).join(", "),
-                        ")",
-                    ].join(""),
+                    wkt: toLinestringZm(track),
                 });
 
             } catch {
