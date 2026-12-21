@@ -14,20 +14,27 @@ import { err, infonl, shoutnl, warn } from "~common/lib/terminal";
 
 
 /**
+ * Extract error message from an error object.
+ */
+export const getErrorMessage = (e: unknown): string =>
+    e instanceof Error ? e.message : String(e);
+
+
+
+
+/**
  * Try error pretty-printing (terminal).
  */
-export const printError = (ex: unknown, indent = 0): void => {
+export const printError = (e: unknown, indent = 0): void => {
     const spaces = range(indent).map(() => "    ").join("");
 
     if (indent === 0) { infonl(); err("ERROR"); warn(": "); }
 
-    if (ex instanceof AggregateError) {
+    if (e instanceof AggregateError) {
         if (indent === 0) shoutnl();
-        ex.errors.forEach((e) => printError(e, indent + 1));
-    } else if (ex instanceof Error) {
-        shoutnl(`${spaces}${ex.message}`);
+        e.errors.forEach((e) => printError(e, indent + 1));
     } else {
-        shoutnl(`${spaces}${String(ex)}`);
+        shoutnl(`${spaces}${getErrorMessage(e)}`);
     }
 
     if (indent === 0) infonl();

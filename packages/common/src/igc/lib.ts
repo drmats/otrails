@@ -6,7 +6,7 @@
 import { readFile } from "node:fs/promises";
 import { parse, type IGCFile } from "igc-parser";
 
-import type { Point2D, Point3D, Point4D } from "~common/geo/type";
+import type { Point4D } from "~common/geo/type";
 import { getExtFilenames } from "~common/lib/fs";
 import { isValidDate } from "~common/lib/time";
 
@@ -53,49 +53,9 @@ export const extractBeginTimestamp = (igc: IGCFile): Date | undefined => {
 
 
 /**
- * Extract array of [lon, lat] positions from igc file object.
- */
-export const extract2DTrack = (igc: IGCFile): Point2D[] => {
-    const validFixes = igc.fixes.filter((fix) => fix.valid);
-    return validFixes.map((fix) => [fix.longitude, fix.latitude]);
-};
-
-
-
-
-/**
- * Extract array of [lon, lat, alt] positions from igc file object.
- */
-export const extract3DTrack = (
-    igc: IGCFile,
-    pressure = false,
-): Point3D[] => {
-    const validFixes = igc.fixes.filter((fix) => fix.valid);
-    if (pressure)
-        return validFixes.map(
-            (fix) => [
-                fix.longitude,
-                fix.latitude,
-                fix.pressureAltitude ?? 0,
-            ],
-        );
-    else
-        return validFixes.map(
-            (fix) => [
-                fix.longitude,
-                fix.latitude,
-                fix.gpsAltitude ?? 0,
-            ],
-        );
-};
-
-
-
-
-/**
  * Extract array of [lon, lat, alt, timestamp] positions from igc file object.
  */
-export const extract4DTrack = (
+export const extractTrack = (
     igc: IGCFile,
     pressure = false,
 ): Point4D[] => {

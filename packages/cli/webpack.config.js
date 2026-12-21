@@ -51,6 +51,7 @@ const webpackAsyncConfig = async () => {
         externals: [
             "@turf/turf",
             "better-sqlite3",
+            "sharp",
             "yargs/helpers",
             "yargs/yargs",
             nodeExternals({

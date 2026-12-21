@@ -35,3 +35,16 @@ export type MBTileCoords = {
 export type MBTile =
     & MBTileCoords
     & { data: Buffer };
+
+
+
+
+/**
+ * Tile - coordinates with fractional coordinates.
+ */
+export type MBTileFracCoords =
+    & MBTileCoords
+    & {
+        xt: number;
+        yt: number;
+    };

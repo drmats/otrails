@@ -1,6 +1,4 @@
 /**
- * Otrails - trails, open.
- *
  * @license BSD-2-Clause
  * @copyright Mat. 2026-present
  */
@@ -14,7 +12,15 @@ import type { Point4D } from "~common/geo/type";
 /**
  * EPSG:3857 sphere radius (m).
  */
-export const EPSG_3867_R = 6378137;
+export const EPSG_3857_R = 6378137;
+
+
+
+
+/**
+ * Half of the web mercator world extent (m).
+ */
+export const WEB_MERCATOR_HALF_WORLD = Math.PI * EPSG_3857_R;
 
 
 
@@ -31,7 +37,7 @@ export const MERCATOR_MAX_LAT = 85.0511287798066;
  * Longitudal projection.
  */
 export const mercatorX = (lon: number): number =>
-    EPSG_3867_R * lon * Math.PI / 180;
+    EPSG_3857_R * lon * Math.PI / 180;
 
 
 
@@ -40,7 +46,7 @@ export const mercatorX = (lon: number): number =>
  * Latitudal projection.
  */
 export const mercatorY = (lat: number): number =>
-    EPSG_3867_R * Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360));
+    EPSG_3857_R * Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360));
 
 
 
@@ -48,7 +54,7 @@ export const mercatorY = (lat: number): number =>
 /**
  * ...
  */
-export type TileLineResult =
+export type MercatorLineResult =
     | { ok: true; points: Point4D[] }
     | { ok: false; reason: "too-short" | "latitude" | "antimeridian" };
 
@@ -61,14 +67,14 @@ export type TileLineResult =
  * Input: [lon, lat, height above the WGS84 ellipsoid, epoch ms] (EPSG:4979).
  * Output height: H = h - N(lon, lat) (above the EGM2008 geoid).
  *
- * Tracks that cannot be represented in web mercator tiles are reported:
+ * Tracks that cannot be represented in web mercator are reported:
  *   - any vertex beyond +/-85.0511 deg latitude,
  *   - tracks crossing the antimeridian (x would jump by the whole world).
  */
-export const deriveTileLine = (
+export const deriveMercatorLine = (
     track: readonly Point4D[],
     grid: GeoidGrid,
-): TileLineResult => {
+): MercatorLineResult => {
     if (track.length < 2) return { ok: false, reason: "too-short" };
 
     const points: Point4D[] = [];

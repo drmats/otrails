@@ -26,7 +26,7 @@ import { printError } from "~common/lib/error";
 import type { Point4D } from "~common/geo/type";
 import { loadGeoidGrid } from "~common/geo/geoid";
 import { toLinestringZm } from "~common/geo/tools";
-import { deriveTileLine } from "~common/geo/mercator";
+import { deriveMercatorLine } from "~common/geo/mercator";
 
 import tileTrackLineDdlQuery from "~common/app/queries/tileTrackLine.ddl.sql";
 import tileTrackLineIdsGetQuery from "~common/app/queries/tileTrackLineIds.get.sql";
@@ -161,7 +161,7 @@ export const deriveTileLines: CliAction = async () => {
                     );
 
                     // projection + conversion to height above the geoid
-                    const derived = deriveTileLine(track, grid);
+                    const derived = deriveMercatorLine(track, grid);
                     if (!derived.ok) {
                         return { id, status: "skipped", reason: derived.reason };
                     }

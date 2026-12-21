@@ -19,10 +19,9 @@ import { ensureSchema, metaInserter, tileInserter } from "~common/mbtiles/lib";
 import {
     type HeadersRecord,
     browserRequestHeaders,
-    collectData,
-    httpGet,
     isHeadersRecord,
-} from "~common/lib/http";
+} from "~common/lib/net";
+import { collectData, httpGet } from "~common/lib/http";
 import {
     plainRecordParse,
     plainRecordStringify,

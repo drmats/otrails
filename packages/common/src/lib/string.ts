@@ -7,6 +7,7 @@
  */
 
 import { range } from "@xcmats/js-toolbox/array";
+import { isString } from "@xcmats/js-toolbox/type";
 
 
 
@@ -80,3 +81,12 @@ export const indent = (
  */
 export const format = (input: number, precision = 4): string =>
     input.toFixed(precision);
+
+
+
+
+/**
+ * Non-empty string guard.
+ */
+export const isNonEmptyString = (v: unknown): v is string =>
+    isString(v) && v.length > 0;

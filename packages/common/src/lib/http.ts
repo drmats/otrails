@@ -17,24 +17,9 @@ import https, {
 import { createWriteStream } from "node:fs";
 import { createMutex } from "@xcmats/js-toolbox/async";
 import { clamp } from "@xcmats/js-toolbox/math";
-import { isBoolean, isString } from "@xcmats/js-toolbox/type";
-import type { FreeFormRecord } from "~common/lib/type";
-import { isPlainRecord } from "~common/lib/struct";
+import { isString } from "@xcmats/js-toolbox/type";
 
-
-
-
-/**
- * Parse content-length header (assume its errorneus content).
- *
- * @function parseContentLength
- * @param cl content length string (candidate)
- * @returns parsed content length (or 0)
- */
-export const parseContentLength = (cl?: string): number => {
-    try { return parseInt(cl ?? "0", 10); }
-    catch { return 0; }
-};
+import { parseContentLength } from "~common/lib/net";
 
 
 
@@ -181,34 +166,3 @@ export const getFile = async (
 
     return false;
 };
-
-
-
-
-/**
- * Headers record - one-level-deep object consisiting of strings and numbers.
- */
-export type HeadersRecord = FreeFormRecord<string | number>;
-
-
-
-
-/**
- * Headers record - type predicate.
- */
-export const isHeadersRecord = (c: unknown): c is HeadersRecord =>
-    isPlainRecord(c) && Object.values(c).every((v) => !isBoolean(v));
-
-
-
-
-/**
- * Firefox headers.
- */
-export const browserRequestHeaders = (): HeadersRecord => ({
-    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:125.0) Gecko/20100101 Firefox/125.0",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.5",
-    "Pragma": "no-cache",
-    "Cache-Control": "no-cache",
-});
