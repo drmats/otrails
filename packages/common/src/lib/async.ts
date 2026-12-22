@@ -8,7 +8,7 @@
 
 import { createMutex, promisePool } from "@xcmats/js-toolbox/async";
 
-import { getErrorMessage } from "~common/lib/error";
+import { asError } from "~common/lib/error";
 
 
 
@@ -58,27 +58,67 @@ export type PoolMapResult<R> =
 
 
 /**
+ * `poolMap` options.
+ */
+export type PoolMapOptions<I> = {
+
+    // maximum number of tasks in flight
+    concurrency: number;
+
+    // the first failure stops starting new tasks
+    // (tasks already in flight are awaited, the rest is reported as `skipped`)
+    failFast?: boolean;
+
+    // called after each task settles (whether it succeeded or failed):
+    // number of settled tasks so far, number of all tasks, the item
+    // the task was run for. intended for progress bars
+    onProgress?: (completed: number, total: number, item: I) => void;
+
+};
+
+
+
+
+/**
  * Run `task` for every item with at most `concurrency` tasks in flight.
  * A finished task frees its slot immediately (a slow task never holds back
  * the others).
  *
- * Returns the outcomes in the order of `items` and never rejects:
- * failures are values (`rejected`). This is deliberate - a task rejecting
- * inside a `promisePool` slot that has not been raced yet is an unhandled
+ * Returns the outcomes in the order of `items`. Failures of tasks are
+ * values (`rejected`), never exceptions: a task rejecting inside a
+ * `promisePool` slot that has not been raced yet is an unhandled
  * rejection. Use `throwIfRejected` when a failure should be an exception.
  *
- * With `failFast`, the first failure stops starting new tasks (tasks
- * already in flight are awaited, the rest is reported as `skipped`).
+ * The returned promise itself rejects only on a programming error:
+ * invalid `concurrency`, or `onProgress` throwing (which also stops
+ * starting new tasks).
  */
 export const poolMap = async <I, R>(
     items: readonly I[],
     task: (item: I, index: number) => Promise<R>,
-    options: { concurrency: number; failFast?: boolean },
+    options: PoolMapOptions<I>,
 ): Promise<PoolMapResult<R>[]> => {
-    const { concurrency, failFast = false } = options;
+
+    const { concurrency, failFast = false, onProgress } = options;
+    if (!Number.isInteger(concurrency) || concurrency < 1) {
+        throw new RangeError(`poolMap: invalid concurrency (${concurrency})`);
+    }
+
     const results = items.map((): PoolMapResult<R> => ({ status: "skipped" }));
     const pool = promisePool<void>(concurrency);
-    const state = { stopped: false };
+    const state: { stopped: boolean; completed: number; hookFailure?: Error } =
+        { stopped: false, completed: 0 };
+
+    // a settled task is reported to `onProgress`
+    const settled = (item: I): void => {
+        state.completed += 1;
+        try {
+            onProgress?.(state.completed, items.length, item);
+        } catch (e) {
+            state.hookFailure ??= asError(e);
+            state.stopped = true;
+        }
+    };
 
     for (const [index, item] of items.entries()) {
         if (state.stopped) break;
@@ -93,13 +133,17 @@ export const poolMap = async <I, R>(
                 results[index] = { status: "rejected", reason };
                 state.stopped ||= failFast;
             }
+            settled(item);
         });
     }
 
     // tasks still "in flight"
     await pool.finish();
 
+    if (state.hookFailure) throw state.hookFailure;
+
     return results;
+
 };
 
 
@@ -112,10 +156,6 @@ export const throwIfRejected = (
     results: readonly PoolMapResult<unknown>[],
 ): void => {
     for (const result of results) {
-        if (result.status === "rejected") {
-            throw result.reason instanceof Error
-                ? result.reason
-                : new Error(getErrorMessage(result.reason));
-        }
+        if (result.status === "rejected") throw asError(result.reason);
     }
 };

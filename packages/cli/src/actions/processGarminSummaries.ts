@@ -6,8 +6,8 @@
  */
 
 import { readdir } from "node:fs/promises";
-import { join } from "node:path";
-import { map, promisePool } from "@xcmats/js-toolbox/async";
+import { basename, join } from "node:path";
+import { map } from "@xcmats/js-toolbox/async";
 import { isArray, isString } from "@xcmats/js-toolbox/type";
 
 import type { CliAction } from "~common/framework/actions";
@@ -17,15 +17,16 @@ import {
     summarizedActivityToSqlParams,
 } from "~common/app/models/garmin";
 import { useMemory } from "~cli/setup/memory";
-import {
-    createAutoSpinner,
-    info,
-    infonl,
-    oknl,
-    progress,
-    shoutnl,
-} from "~common/lib/terminal";
+import { info, infonl, progress, shoutnl } from "~common/lib/terminal";
 import { printError } from "~common/lib/error";
+import { poolMap } from "~common/lib/async";
+import { Counts } from "~common/lib/dev";
+import {
+    type Failure,
+    collectFailures,
+    finishRun,
+    printFailures,
+} from "~common/lib/report";
 import type { ComplexValue } from "~common/lib/type";
 import { readJSON } from "~common/lib/fs";
 import { isComplexRecord } from "~common/lib/struct";
@@ -38,14 +39,8 @@ import garminSummarizedActivityInsertQuery
 
 
 
-// success type
-type SummaryOk = { insertOk: true };
-
-// failure type
-type SummaryErr = { error: unknown };
-
 // promise pool size (request parallelization)
-const DEFAULT_POOL_SIZE = 32;
+const POOL_SIZE = 8;
 
 
 
@@ -89,6 +84,10 @@ export const processGarminSummaries: CliAction<{
         // ensure presence of summarized activity data table
         await db.none(sql(garminSummarizedActivityDdlQuery));
 
+        // outcomes and failures (all summary files together)
+        const stats: Counts = {};
+        let failures: Failure[] = [];
+
         // process summaries file-by-file
         await map(summaryFilenames) (async (summaryFilename) => {
 
@@ -112,43 +111,46 @@ export const processGarminSummaries: CliAction<{
             const summarizedActivities =
                 summarizedActivitiesFile[0].summarizedActivitiesExport;
 
-            // execution pool
-            const pool = promisePool<SummaryOk, SummaryErr>(DEFAULT_POOL_SIZE);
-
-            // process entries
+            // insert entries into database (several at a time)
             info("number of entries: "); shoutnl(summarizedActivities.length);
-            await map(summarizedActivities) (async (summarizedActivity, i) => {
+            const results = await poolMap(
+                summarizedActivities,
+                async (summarizedActivity) => {
 
-                // progress-bar
-                progress(i + 1, summarizedActivities.length);
+                    // data-check (malformed entries are counted, not inserted)
+                    if (!isSummarizedActivity(summarizedActivity)) {
+                        Counts.bump(stats, "malformed entry");
+                        return;
+                    }
 
-                // data-check (do nothing on malformed data entry)
-                if (!isSummarizedActivity(summarizedActivity)) {
-                    return;
-                }
-
-                // schedule summarized activity insertion to database
-                await pool.exec(async () => {
-                    // insert summarized activity into database
                     await db.one(
                         sql(garminSummarizedActivityInsertQuery),
                         summarizedActivityToSqlParams(
                             userShortId, summarizedActivity,
                         ),
                     );
-                    return { insertOk: true };
-                });
+                    Counts.bump(stats, "inserted");
 
-            });
+                },
+                {
+                    concurrency: POOL_SIZE,
+                    onProgress: (done, total) => progress(done, total),
+                },
+            );
+            infonl();
 
-            // await for all entries still "in flight"
-            info(" "); const spinner = createAutoSpinner();
-            await pool.finish();
-
-            // one `summarizedActivities` processed ok
-            spinner.dispose(); infonl(); oknl("DONE");
+            failures = failures.concat(collectFailures(
+                summarizedActivities,
+                results,
+                (_, index) => `${basename(summaryFilename)} #${index}`,
+            ));
 
         });
+
+        // summary
+        Counts.print("summaries", stats);
+        printFailures(failures);
+        finishRun(failures.length);
 
     } catch (e) {
         printError(e);

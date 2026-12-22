@@ -6,14 +6,19 @@
  */
 
 import { basename, join } from "node:path";
-import { map } from "@xcmats/js-toolbox/async";
 import { isString } from "@xcmats/js-toolbox/type";
 
 import type { CliAction } from "~common/framework/actions";
 import { useMemory } from "~cli/setup/memory";
 import { info, infonl, oknl, progress, shoutnl } from "~common/lib/terminal";
+import { printError } from "~common/lib/error";
+import { poolMap } from "~common/lib/async";
 import { Counts } from "~common/lib/dev";
-import { getErrorMessage, printError } from "~common/lib/error";
+import {
+    collectFailures,
+    finishRun,
+    printFailures,
+} from "~common/lib/report";
 import { positiveNumber } from "~common/lib/math";
 import { isNonEmptyString } from "~common/lib/string";
 import { toLinestringZm } from "~common/geo/tools";
@@ -40,6 +45,14 @@ import trackSimpleInsertQuery from "~common/app/queries/trackSimple.insert.sql";
 
 
 /**
+ * Number of igc files processed at the same time.
+ */
+const POOL_SIZE = 8;
+
+
+
+
+/**
  * Finest zoom levels of the mapterhorn terrain source.
  */
 const MAPTERHORN_MAX_ZOOM = 17;
@@ -59,14 +72,6 @@ const OPEN_ELEVATION_MAX_ZOOM = 15;
  * Default ceiling of the constant altitude shift (m).
  */
 const DEFAULT_MAX_ALTITUDE_SHIFT = 100;
-
-
-
-
-/**
- * How many failures to print in the summary.
- */
-const MAX_PRINTED_FAILURES = 10;
 
 
 
@@ -154,154 +159,133 @@ export const processIgcs: CliAction<{
         const stats = {
             inserted: 0,
             skipped: {} as Counts,
-            failed: 0,
-            terrainUnavailable: 0,
             datum: {} as Counts,
             shift: {} as Counts,
             advanced: {} as Counts,
         };
-        const failures: Error[] = [];
 
-        // process igc files file-by-file
-        info("number of igc files: "); shoutnl(igcFilenames.length);
-        await map(igcFilenames) (async (igcFilename, i) => {
-
-            // progress-bar
-            progress(i + 1, igcFilenames.length);
+        // ingest a single igc file (tasks run concurrently, but JavaScript
+        // is single-threaded, so updating `stats` is safe)
+        const ingestIgc = async (igcFilename: string): Promise<void> => {
 
             // filename without directory
             const sourceName = basename(igcFilename);
 
-            try {
-
-                // check if processed file already exists in db
-                // (parsing big files is time-consuming, so we can avoid it)
-                const { track_found: trackFound } =
-                    await db.one<{ track_found: boolean }>(
-                        sql(trackSimpleCheckQuery),
-                        { source_name: sourceName },
-                    );
-
-                // skip already processed igc-files
-                if (trackFound) {
-                    Counts.bump(stats.skipped, "already ingested");
-                    return;
-                }
-
-                // igc-file contents (parsed)
-                const igc = await parseIgcFile(igcFilename);
-
-                // find "start event" timestamp
-                const beginTimestamp = extractBeginTimestamp(igc);
-
-                // skip igc-files without "start" event
-                if (!beginTimestamp) {
-                    Counts.bump(stats.skipped, "no start event");
-                    return;
-                }
-
-                // extract track from activity
-                // ([lon, lat, altitude, epoch ms] points)
-                const rawTrack = extractTrack(igc);
-
-                // skip empty tracks
-                if (rawTrack.length === 0) {
-                    Counts.bump(stats.skipped, "empty track");
-                    return;
-                }
-
-                // altitude: datum assessment, conversion to the ellipsoid
-                // and constant vertical shift (terrain sampler memoizes
-                // tiles for the duration of this single file)
-                const { track, report } = await normalizeIgcAltitude(
-                    rawTrack,
-                    {
-                        grid,
-                        terrain: createTerrainSampler(terrainSources),
-                    },
-                    { maxShift },
+            // check if processed file already exists in db
+            // (parsing big files is time-consuming, so we can avoid it)
+            const { track_found: trackFound } =
+                await db.one<{ track_found: boolean }>(
+                    sql(trackSimpleCheckQuery),
+                    { source_name: sourceName },
                 );
 
-                // skip tracks without enough valid points
-                if (track.length < 2) {
-                    Counts.bump(stats.skipped, "too few valid points");
-                    return;
-                }
-
-                // insert track as a linestring
-                await db.one(sql(trackSimpleInsertQuery), {
-                    user_short_id: userShortId,
-                    source_type: "igc",
-                    source_name: sourceName,
-                    activity_timestamp: null,
-                    sport: !tandem ? "paragliding" : "tandem_paragliding",
-                    begin_timestamp: beginTimestamp,
-                    wkt: toLinestringZm(track),
-                });
-
-                // inserted, tally altitude processing
-                stats.inserted += 1;
-                Counts.bump(
-                    stats.datum,
-                    report.datumVerdict === "unassessed" ||
-                        report.datumVerdict === "indeterminate"
-                        ? `${report.datumVerdict}, assumed ${report.datumUsed}`
-                        : `${report.datumVerdict}, ${report.datumConfidence}`,
-                );
-                Counts.bump(
-                    stats.shift,
-                    report.shiftStatus === "applied" && report.terrainSource
-                        ? `applied, ${report.terrainSource}`
-                        : report.shiftStatus,
-                );
-                if (report.terrain === "covered") {
-                    Counts.bump(stats.advanced, report.advanced);
-                }
-
-            } catch (e) {
-
-                stats.failed += 1;
-                if (e instanceof TerrainUnavailableError) {
-                    stats.terrainUnavailable += 1;
-                }
-                if (failures.length < MAX_PRINTED_FAILURES) {
-                    failures.push(new Error(
-                        `${sourceName}: ${getErrorMessage(e)}`,
-                    ));
-                }
-
+            // skip already processed igc-files
+            if (trackFound) {
+                Counts.bump(stats.skipped, "already ingested");
+                return;
             }
 
+            // igc-file contents (parsed)
+            const igc = await parseIgcFile(igcFilename);
+
+            // find "start event" timestamp
+            const beginTimestamp = extractBeginTimestamp(igc);
+
+            // skip igc-files without "start" event
+            if (!beginTimestamp) {
+                Counts.bump(stats.skipped, "no start event");
+                return;
+            }
+
+            // extract track from activity
+            // ([lon, lat, altitude, epoch ms] points)
+            const rawTrack = extractTrack(igc);
+
+            // skip empty tracks
+            if (rawTrack.length === 0) {
+                Counts.bump(stats.skipped, "empty track");
+                return;
+            }
+
+            // altitude: datum assessment, conversion to the ellipsoid
+            // and constant vertical shift (terrain sampler memoizes
+            // tiles for the duration of this single file)
+            const { track, report } = await normalizeIgcAltitude(
+                rawTrack,
+                {
+                    grid,
+                    terrain: createTerrainSampler(terrainSources),
+                },
+                { maxShift },
+            );
+
+            // skip tracks without enough valid points
+            if (track.length < 2) {
+                Counts.bump(stats.skipped, "too few valid points");
+                return;
+            }
+
+            // insert track as a linestring
+            await db.one(sql(trackSimpleInsertQuery), {
+                user_short_id: userShortId,
+                source_type: "igc",
+                source_name: sourceName,
+                activity_timestamp: null,
+                sport: !tandem ? "paragliding" : "tandem_paragliding",
+                begin_timestamp: beginTimestamp,
+                wkt: toLinestringZm(track),
+            });
+
+            // inserted, tally altitude processing
+            stats.inserted += 1;
+            Counts.bump(
+                stats.datum,
+                report.datumVerdict === "unassessed" ||
+                    report.datumVerdict === "indeterminate"
+                    ? `${report.datumVerdict}, assumed ${report.datumUsed}`
+                    : `${report.datumVerdict}, ${report.datumConfidence}`,
+            );
+            Counts.bump(
+                stats.shift,
+                report.shiftStatus === "applied" && report.terrainSource
+                    ? `applied, ${report.terrainSource}`
+                    : report.shiftStatus,
+            );
+            if (report.terrain === "covered") {
+                Counts.bump(stats.advanced, report.advanced);
+            }
+
+        };
+
+        // process igc files (several at a time)
+        info("number of igc files: "); shoutnl(igcFilenames.length);
+        const results = await poolMap(igcFilenames, ingestIgc, {
+            concurrency: POOL_SIZE,
+            onProgress: (done, total) => progress(done, total),
         });
+        infonl();
 
         // summary
-        infonl();
+        const failures = collectFailures(
+            igcFilenames, results, (igcFilename) => basename(igcFilename),
+        );
+        const terrainUnavailable = failures.filter(
+            ({ error }) => error instanceof TerrainUnavailableError,
+        ).length;
+
         info("inserted: "); shoutnl(stats.inserted);
         Counts.print("skipped", stats.skipped);
         Counts.print("datum", stats.datum);
         Counts.print("shift", stats.shift);
         Counts.print("advanced rule", stats.advanced);
-        info("failed: "); shoutnl(stats.failed);
-        if (stats.terrainUnavailable > 0) {
-            info(" of which terrain source unavailable: ");
-            shoutnl(stats.terrainUnavailable);
+        printFailures(failures);
+        if (terrainUnavailable > 0) {
+            info(
+                `terrain source unavailable for ${terrainUnavailable} ` +
+                "file(s): re-run to retry (already ingested ones are skipped)",
+            ); infonl();
         }
-        failures.forEach(printError);
-        if (stats.failed > failures.length) {
-            info(` ...and ${stats.failed - failures.length} more`); infonl();
-        }
-
-        if (stats.failed > 0) {
-            if (stats.terrainUnavailable > 0) {
-                info(
-                    "re-run to retry the failed files " +
-                    "(already ingested ones are skipped)",
-                ); infonl();
-            }
-            process.exitCode = 1;
-        } else {
-            oknl("DONE");
-        }
+        finishRun(failures.length);
 
     } catch (e) {
         printError(e);

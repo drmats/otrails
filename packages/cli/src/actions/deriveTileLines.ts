@@ -5,24 +5,19 @@
  * @copyright Mat. 2026-present
  */
 
-import {
-    type PromisePoolResult,
-    map,
-    promisePool,
-} from "@xcmats/js-toolbox/async";
 import { isString } from "@xcmats/js-toolbox/type";
 
 import type { CliAction } from "~common/framework/actions";
 import { useMemory } from "~cli/setup/memory";
-import {
-    createAutoSpinner,
-    info,
-    infonl,
-    oknl,
-    progress,
-    shoutnl,
-} from "~common/lib/terminal";
+import { info, infonl, oknl, progress, shoutnl } from "~common/lib/terminal";
 import { printError } from "~common/lib/error";
+import { poolMap } from "~common/lib/async";
+import { Counts } from "~common/lib/dev";
+import {
+    collectFailures,
+    finishRun,
+    printFailures,
+} from "~common/lib/report";
 import type { Point4D } from "~common/geo/type";
 import { loadGeoidGrid } from "~common/geo/geoid";
 import { toLinestringZm } from "~common/geo/tools";
@@ -40,31 +35,22 @@ import tileTrackLineUpsertQuery from "~common/app/queries/tileTrackLine.upsert.s
 // tracks derived by an older version are re-derived on the next run
 const PIPELINE_VERSION = 1;
 
+
+
+
 // promise pool size (must not exceed the database connection pool size)
-const DEFAULT_POOL_SIZE = 8;
-
-// how many distinct failures to print in the summary
-const MAX_PRINTED_FAILURES = 5;
+const POOL_SIZE = 8;
 
 
 
 
-// parallel arrays returned by trackCoords.get.sql
+// parallel arrays returned by trackSimpleCoords.get.sql
 type TrackCoords = {
     lon: number[] | null;
     lat: number[] | null;
     alt: number[] | null;
     t: number[] | null;
 };
-
-
-
-
-// per-track outcome (tasks never reject - failures are values)
-type Outcome =
-    | { id: number; status: "derived" }
-    | { id: number; status: "skipped"; reason: string }
-    | { id: number; status: "failed"; error: unknown };
 
 
 
@@ -101,108 +87,55 @@ export const deriveTileLines: CliAction = async () => {
         );
         info("number of tracks to derive: "); shoutnl(ids.length);
 
-        // summary
-        const stats = {
-            derived: 0,
-            skipped: {} as Record<string, number>,
-            failed: 0,
-        };
-        const failures: unknown[] = [];
+        // derivation outcomes
+        const stats: Counts = {};
 
-        // outcome handler
-        const handleOutcome = async (
-            result: PromisePoolResult<Outcome, unknown> | undefined,
-        ): Promise<void> => {
+        // derive (and store) a tile line of a single track
+        const deriveTrack = async ({ id }: { id: number }): Promise<void> => {
 
-            // tasks never reject, but stay defensive
-            if (!result || result.status !== "fulfilled") return;
+            // vertices: [lon, lat, h above the ellipsoid, epoch ms]
+            const c = await db.one<TrackCoords>(
+                sql(trackSimpleCoordsGetQuery), { id },
+            );
+            const lon = c.lon ?? [];
+            const lat = c.lat ?? [];
+            const alt = c.alt ?? [];
+            const t = c.t ?? [];
+            const track = lon.map(
+                (x, i): Point4D => [x, lat[i], alt[i], t[i]],
+            );
 
-            const outcome = result.value;
-            switch (outcome.status) {
-                case "derived":
-                    stats.derived += 1;
-                    break;
-                case "skipped":
-                    stats.skipped[outcome.reason] =
-                        (stats.skipped[outcome.reason] ?? 0) + 1;
-                    break;
-                case "failed":
-                    stats.failed += 1;
-                    if (failures.length < MAX_PRINTED_FAILURES) {
-                        failures.push(outcome.error);
-                    }
-                    break;
+            // projection + conversion to height above the geoid
+            const derived = deriveMercatorLine(track, grid);
+            if (!derived.ok) {
+                Counts.bump(stats, `skipped (${derived.reason})`);
+                return;
             }
 
+            // store
+            await db.none(sql(tileTrackLineUpsertQuery), {
+                id,
+                version: PIPELINE_VERSION,
+                wkt: toLinestringZm(derived.points),
+            });
+            Counts.bump(stats, "derived");
+
         };
 
-        // execution pool
-        const pool = promisePool<Outcome, unknown>(DEFAULT_POOL_SIZE);
-
-        // schedule derivation of a tile line for each track
-        await map(ids) (async ({ id }, i) => {
-
-            // progress-bar
-            progress(i + 1, ids.length);
-
-            const result = await pool.exec(async (): Promise<Outcome> => {
-                try {
-
-                    // vertices: [lon, lat, h above the ellipsoid, epoch ms]
-                    const c = await db.one<TrackCoords>(
-                        sql(trackSimpleCoordsGetQuery), { id },
-                    );
-                    const lon = c.lon ?? [];
-                    const lat = c.lat ?? [];
-                    const alt = c.alt ?? [];
-                    const t = c.t ?? [];
-                    const track = lon.map(
-                        (x, i): Point4D => [x, lat[i], alt[i], t[i]],
-                    );
-
-                    // projection + conversion to height above the geoid
-                    const derived = deriveMercatorLine(track, grid);
-                    if (!derived.ok) {
-                        return { id, status: "skipped", reason: derived.reason };
-                    }
-
-                    // store
-                    await db.none(sql(tileTrackLineUpsertQuery), {
-                        id,
-                        version: PIPELINE_VERSION,
-                        wkt: toLinestringZm(derived.points),
-                    });
-
-                    return { id, status: "derived" };
-
-                } catch (error) {
-                    return { id, status: "failed", error };
-                }
-            });
-
-            // process result
-            await handleOutcome(result);
-
+        // derive tile lines (several tracks at a time)
+        const results = await poolMap(ids, deriveTrack, {
+            concurrency: POOL_SIZE,
+            onProgress: (done, total) => progress(done, total),
         });
-
-        // await for all tracks still "in flight"
-        infonl(); info("closing pool... "); const spinner = createAutoSpinner();
-        await map(await pool.finish()) (handleOutcome);
-        spinner.dispose(); infonl();
+        infonl();
 
         // summary
-        info("derived: "); shoutnl(stats.derived);
-        for (const [reason, count] of Object.entries(stats.skipped)) {
-            info(`skipped (${reason}): `); shoutnl(count);
-        }
-        info("failed: "); shoutnl(stats.failed);
-        failures.forEach(printError);
-
-        if (stats.failed > 0) {
-            process.exitCode = 1;
-        } else {
-            oknl("DONE");
-        }
+        const failures = collectFailures(
+            ids, results, ({ id }) => `track:${id}`,
+        );
+        Counts.print("tracks", stats);
+        printFailures(failures);
+        finishRun(failures.length);
 
     } catch (e) {
         printError(e);

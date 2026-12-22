@@ -7,11 +7,7 @@
 
 import { readdir, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
-import {
-    map,
-    promisePool,
-    type PromisePoolResult,
-} from "@xcmats/js-toolbox/async";
+import { map } from "@xcmats/js-toolbox/async";
 import { isArray, isString } from "@xcmats/js-toolbox/type";
 
 import type { CliAction } from "~common/framework/actions";
@@ -19,18 +15,18 @@ import {
     activityImageToSqlParams,
     exportDataStructure,
     isActivityImage,
-    type ActivityImage,
 } from "~common/app/models/garmin";
 import { useMemory } from "~cli/setup/memory";
-import {
-    createAutoSpinner,
-    info,
-    infonl,
-    oknl,
-    progress,
-    shoutnl,
-} from "~common/lib/terminal";
+import { info, infonl, progress, shoutnl } from "~common/lib/terminal";
 import { printError } from "~common/lib/error";
+import { poolMap } from "~common/lib/async";
+import { Counts } from "~common/lib/dev";
+import {
+    type Failure,
+    collectFailures,
+    finishRun,
+    printFailures,
+} from "~common/lib/report";
 import type { ComplexValue } from "~common/lib/type";
 import { ensureDirectory, isFile, readJSON } from "~common/lib/fs";
 import { get, collectData } from "~common/lib/http";
@@ -42,14 +38,8 @@ import garminImageInsertQuery from "~common/app/queries/garminImage.insert.sql";
 
 
 
-// success type
-type ImageOk = { meta: ActivityImage; data?: Buffer };
-
-// failure type
-type ImageErr = { meta: ActivityImage; error: unknown };
-
 // promise pool size (request parallelization)
-const DEFAULT_POOL_SIZE = 32;
+const POOL_SIZE = 8;
 
 
 
@@ -61,6 +51,15 @@ const imageFilename = (url: string, imageId?: string): string =>
     isString(imageId)
         ? [imageId, extname(url)].join("")
         : [sha256(url), extname(url)].join("");
+
+
+
+
+/**
+ * What an image metadata entry is called in a failure report.
+ */
+const describeEntry = (entry: ComplexValue): string =>
+    isActivityImage(entry) ? entry.url : "malformed entry";
 
 
 
@@ -108,35 +107,9 @@ export const fetchGarminImages: CliAction<{
         const imagesDir = join(extractDir, exportDataStructure.imagesDir);
         await ensureDirectory(imagesDir);
 
-        // get-image result handler
-        const handleImageResult = async (
-            result: PromisePoolResult<ImageOk, ImageErr>,
-        ): Promise<void> => {
-
-            // ignore empty results and rejections
-            if (result.status !== "fulfilled") return;
-
-            // insert metadata into database (ignore errors/conflicts)
-            await db.one(
-                sql(garminImageInsertQuery),
-                activityImageToSqlParams(userShortId, result.value.meta),
-            ).catch(() => { /* no-op */ });
-
-            // store file on disk
-            if (result.value.data) {
-                await writeFile(
-                    join(
-                        imagesDir,
-                        imageFilename(
-                            result.value.meta.url,
-                            result.value.meta.imageId,
-                        ),
-                    ),
-                    result.value.data,
-                );
-            }
-
-        };
+        // outcomes and failures (all metadata files together)
+        const stats: Counts = {};
+        let failures: Failure[] = [];
 
         // process file-by-file
         await map(imageMetaFilenames) (async (imageMetaFilename) => {
@@ -150,50 +123,62 @@ export const fetchGarminImages: CliAction<{
                 throw new Error(`wrong structure: ${imageMetaFilename}`);
             }
 
-            // execution pool
-            const pool = promisePool<ImageOk, ImageErr>(DEFAULT_POOL_SIZE);
-
-            // process entries
+            // process entries (several at a time)
             info("number of entries: "); shoutnl(imageMetaFile.length);
-            await map(imageMetaFile) (async (imageEntry, i) => {
+            const results = await poolMap(
+                imageMetaFile,
+                async (imageEntry) => {
 
-                // progress-bar
-                progress(i + 1, imageMetaFile.length);
+                    // data-check (malformed entries are counted, not processed)
+                    if (!isActivityImage(imageEntry)) {
+                        Counts.bump(stats, "malformed entry");
+                        return;
+                    }
 
-                // data-check (do nothing on malformed data entry)
-                if (!isActivityImage(imageEntry)) {
-                    return;
-                }
+                    // image file location, and whether it is already there
+                    const imageFile = join(
+                        imagesDir,
+                        imageFilename(imageEntry.url, imageEntry.imageId),
+                    );
+                    const isImagePresent = await isFile(imageFile);
 
-                // image-file-existence check
-                const isImagePresent = await isFile(join(
-                    imagesDir,
-                    imageFilename(imageEntry.url, imageEntry.imageId),
-                ));
+                    // download (only if the image file does not exist on disk)
+                    const data = isImagePresent
+                        ? undefined
+                        : await collectData(await get(imageEntry.url));
 
-                // schedule request and data-collecting
-                // if image-file does not exist on disk
-                const result = await pool.exec(async () => ({
-                    meta: imageEntry,
-                    data:
-                        !isImagePresent
-                            ? await collectData(await get(imageEntry.url))
-                            : undefined,
-                }));
+                    // insert metadata into database (conflicts are expected;
+                    // not inserted entries are counted)
+                    await db.one(
+                        sql(garminImageInsertQuery),
+                        activityImageToSqlParams(userShortId, imageEntry),
+                    ).catch(() => {
+                        Counts.bump(stats, "metadata not inserted");
+                    });
 
-                // process result (save file)
-                await handleImageResult(result);
+                    // store file on disk
+                    if (data) await writeFile(imageFile, data);
 
-            });
+                    Counts.bump(stats, data ? "downloaded" : "already present");
 
-            // await for all entries still "in flight"
-            info(" "); const spinner = createAutoSpinner();
-            await map(await pool.finish()) (handleImageResult);
+                },
+                {
+                    concurrency: POOL_SIZE,
+                    onProgress: (done, total) => progress(done, total),
+                },
+            );
+            infonl();
 
-            // one `imageMetaFilename` processed ok
-            spinner.dispose(); infonl(); oknl("DONE");
+            failures = failures.concat(
+                collectFailures(imageMetaFile, results, describeEntry),
+            );
 
         });
+
+        // summary
+        Counts.print("images", stats);
+        printFailures(failures);
+        finishRun(failures.length);
 
     } catch (e) {
         printError(e);

@@ -9,26 +9,22 @@ import { join } from "node:path";
 import zlib from "node:zlib";
 import { promisify } from "node:util";
 import BetterSqlite3 from "better-sqlite3";
-import {
-    type PromisePoolResult,
-    map,
-    promisePool,
-} from "@xcmats/js-toolbox/async";
 import { isString } from "@xcmats/js-toolbox/type";
 
 import type { CliAction } from "~common/framework/actions";
 import { useMemory } from "~cli/setup/memory";
-import {
-    createAutoSpinner,
-    info,
-    infonl,
-    oknl,
-    progress,
-    shoutnl,
-} from "~common/lib/terminal";
+import { info, infonl, progress, shoutnl } from "~common/lib/terminal";
 import { printError } from "~common/lib/error";
+import { poolMap } from "~common/lib/async";
+import { Counts } from "~common/lib/dev";
+import {
+    type Failure,
+    collectFailures,
+    finishRun,
+    printFailures,
+} from "~common/lib/report";
 import { setPragmas } from "~common/sqlite/lib";
-import type { MBTile, MBTileCoords } from "~common/mbtiles/type";
+import type { MBTileCoords } from "~common/mbtiles/type";
 import { ensureSchema, metaInserter, tileInserter } from "~common/mbtiles/lib";
 import { isoNow } from "~common/lib/time";
 
@@ -44,14 +40,8 @@ const MAX_ZOOM = 14;
 
 
 
-// success type
-type TileOk = { tile: MBTile };
-
-// failure type
-type TileErr = { coords: MBTileCoords; error: unknown };
-
 // promise pool size (request parallelization)
-const DEFAULT_POOL_SIZE = 8;
+const POOL_SIZE = 8;
 
 
 
@@ -152,68 +142,61 @@ export const bakeTiles: CliAction = async () => {
             // mbtiles tile insert routine
             const insertTile = tileInserter(filedb);
 
-            // rendered tile result handler
-            const handleTileResult = async (
-                result: PromisePoolResult<TileOk, TileErr>,
-            ): Promise<void> => {
-
-                // ignore empty results and rejections
-                if (result.status !== "fulfilled") return;
-
-                // insert tile into mbtiles destination database
-                insertTile(result.value.tile);
-
-            };
-
-            // execution pool
-            const pool = promisePool<TileOk, TileErr>(DEFAULT_POOL_SIZE);
+            // baking outcomes and failures (all zoom levels together)
+            const stats: Counts = {};
+            let failures: Failure[] = [];
 
             // process tiles by zoom level (top-down)
-            for (let z = 0; z <= MAX_ZOOM; z += 1) {
+            for (let zoom = 0; zoom <= MAX_ZOOM; zoom += 1) {
 
                 // get list of tile coordinates per zoom level
-                const coords = await db.many<{ x: number; y: number }>(
-                    sql(tileMvtEnvelopesGetQuery), { z },
-                );
+                const coords = (
+                    await db.many<{ x: number; y: number }>(
+                        sql(tileMvtEnvelopesGetQuery), { z: zoom },
+                    )
+                ).map(({ x, y }): MBTileCoords => ({ z: zoom, x, y }));
+                info(`number of z:${zoom} tiles: `); shoutnl(coords.length);
 
-                // schedule rendering of tile for each coordinate
-                info(`number of z:${z} tiles: `); shoutnl(coords.length);
-                await map(coords) (async ({ x, y }, i) => {
+                // render tiles (several at a time) and store them
+                // (inserts are synchronous, so tasks do not interleave)
+                const results = await poolMap(
+                    coords,
+                    async ({ z, x, y }) => {
 
-                    // progress-bar
-                    progress(i + 1, coords.length, `x:${x} y:${y}`);
-
-                    // spawn postgis tile-reneding request
-                    const tileResult = await pool.exec(async () => {
-                        // spawn request
-                        const tile = await db.many<{ layer: Buffer }>(
+                        // postgis tile-rendering request
+                        const layers = await db.many<{ layer: Buffer }>(
                             sql(tileMvtGetQuery), { z, x, y },
                         );
 
-                        // merge layers and compress
-                        const data = await gzip(
-                            Buffer.concat(tile.map(({ layer }) => layer)),
+                        // merge layers, compress and store
+                        const mvt = Buffer.concat(
+                            layers.map(({ layer }) => layer),
+                        );
+                        insertTile({ z, x, y, data: await gzip(mvt) });
+
+                        Counts.bump(
+                            stats, mvt.length > 0 ? "baked" : "baked (empty)",
                         );
 
-                        // return tile
-                        return { tile: { z, x, y, data } };
-                    });
-
-                    // process result
-                    await handleTileResult(tileResult);
-
-                });
-
+                    },
+                    {
+                        concurrency: POOL_SIZE,
+                        onProgress: (done, total, { x, y }) =>
+                            progress(done, total, `x:${x} y:${y}`),
+                    },
+                );
                 infonl();
+
+                failures = failures.concat(collectFailures(
+                    coords, results, ({ z, x, y }) => `z:${z} x:${x} y:${y}`,
+                ));
 
             }
 
-            // await for all tiles still "in flight"
-            info("closing pool... "); const spinner = createAutoSpinner();
-            await map(await pool.finish()) (handleTileResult);
-
-            // all tiles (for all zoom levels) processed ok
-            spinner.dispose(); infonl(); oknl("DONE");
+            // summary (all tiles, for all zoom levels, processed)
+            Counts.print("tiles", stats);
+            printFailures(failures);
+            finishRun(failures.length);
 
         } finally {
             filedb.close();

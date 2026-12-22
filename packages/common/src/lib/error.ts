@@ -39,3 +39,12 @@ export const printError = (e: unknown, indent = 0): void => {
 
     if (indent === 0) infonl();
 };
+
+
+
+
+/**
+ * Anything thrown, as an `Error`.
+ */
+export const asError = (e: unknown): Error =>
+    e instanceof Error ? e : new Error(getErrorMessage(e));
