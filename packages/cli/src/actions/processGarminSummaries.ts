@@ -20,6 +20,7 @@ import { useMemory } from "~cli/setup/memory";
 import { info, infonl, progress, shoutnl } from "~common/lib/terminal";
 import { printError } from "~common/lib/error";
 import { poolMap } from "~common/lib/async";
+import { insertOnce } from "~common/lib/pgsql";
 import { Counts } from "~common/lib/dev";
 import {
     type Failure,
@@ -123,13 +124,14 @@ export const processGarminSummaries: CliAction<{
                         return;
                     }
 
-                    await db.one(
+                    // a duplicate is expected;
+                    // any other database error is a failure
+                    Counts.bump(stats, await insertOnce(() => db.one(
                         sql(garminSummarizedActivityInsertQuery),
                         summarizedActivityToSqlParams(
                             userShortId, summarizedActivity,
                         ),
-                    );
-                    Counts.bump(stats, "inserted");
+                    )));
 
                 },
                 {

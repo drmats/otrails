@@ -1,5 +1,8 @@
 /**
- * Run reports: what failed in a batch of tasks and how a CLI action ends.
+ * Run reports:
+ * - what failed in a batch of tasks
+ * - what looked suspicious
+ * - how a CLI action ends
  *
  * @module @xcmats/report
  * @license BSD-2-Clause
@@ -14,9 +17,9 @@ import { info, infonl, oknl, shoutnl } from "~common/lib/terminal";
 
 
 /**
- * How many failures are printed (the rest is only counted).
+ * How many entries of a report are printed (the rest is only counted).
  */
-const DEFAULT_PRINTED_FAILURES = 10;
+export const DEFAULT_PRINTED_ENTRIES = 10;
 
 
 
@@ -47,20 +50,54 @@ export const collectFailures = <I>(
 
 
 /**
+ * Print the number of `entries` and the first `limit` of them.
+ */
+export const printLimited = (
+    title: string,
+    entries: readonly string[],
+    show: (entry: string) => void,
+    limit: number,
+): void => {
+    info(`${title}: `); shoutnl(entries.length);
+    entries.slice(0, limit).forEach(show);
+    if (entries.length > limit) {
+        info(` ...and ${entries.length - limit} more`); infonl();
+    }
+};
+
+
+
+
+/**
  * Print the number of failures and the first `limit` of them.
  */
 export const printFailures = (
     failures: readonly Failure[],
-    limit: number = DEFAULT_PRINTED_FAILURES,
-): void => {
-    info("failed: "); shoutnl(failures.length);
-    failures.slice(0, limit).forEach(({ label, error }) => {
-        printError(new Error(`${label}: ${getErrorMessage(error)}`));
-    });
-    if (failures.length > limit) {
-        info(` ...and ${failures.length - limit} more`); infonl();
-    }
-};
+    limit: number = DEFAULT_PRINTED_ENTRIES,
+): void => printLimited(
+    "failed",
+    failures.map(({ label, error }) => `${label}: ${getErrorMessage(error)}`),
+    (entry) => printError(new Error(entry)),
+    limit,
+);
+
+
+
+
+/**
+ * Print a number of suspicious (but not failed) things
+ * and the first `limit` of them.
+ */
+export const printSample = (
+    title: string,
+    entries: readonly string[],
+    limit: number = DEFAULT_PRINTED_ENTRIES,
+): void => printLimited(
+    title,
+    entries,
+    (entry) => { info(`  ${entry}`); infonl(); },
+    limit,
+);
 
 
 

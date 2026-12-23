@@ -6,14 +6,21 @@
  */
 
 import { basename, join } from "node:path";
-import { map } from "@xcmats/js-toolbox/async";
 import { isString, undefinedToNull } from "@xcmats/js-toolbox/type";
 
 import type { CliAction } from "~common/framework/actions";
 import { exportDataStructure } from "~common/app/models/garmin";
 import { useMemory } from "~cli/setup/memory";
-import { info, infonl, oknl, progress, shoutnl } from "~common/lib/terminal";
+import { info, infonl, progress, shoutnl } from "~common/lib/terminal";
 import { printError } from "~common/lib/error";
+import { poolMap } from "~common/lib/async";
+import { Counts } from "~common/lib/dev";
+import { insertOnce } from "~common/lib/pgsql";
+import {
+    collectFailures,
+    finishRun,
+    printFailures,
+} from "~common/lib/report";
 import { toLinestringZm } from "~common/geo/tools";
 import {
     containData,
@@ -26,6 +33,14 @@ import {
 import trackSimpleCheckQuery from "~common/app/queries/trackSimple.check.sql";
 import trackSimpleDdlQuery from "~common/app/queries/trackSimple.ddl.sql";
 import trackSimpleInsertQuery from "~common/app/queries/trackSimple.insert.sql";
+
+
+
+
+/**
+ * Number of fit files processed at the same time.
+ */
+const POOL_SIZE = 8;
 
 
 
@@ -68,66 +83,101 @@ export const processFits: CliAction<{
         // ensure the presence of simple track data table
         await db.none(sql(trackSimpleDdlQuery));
 
-        // process fit files file-by-file
-        info("number of fit files: "); shoutnl(fitFilenames.length);
-        await map(fitFilenames) (async (fitFilename, i) => {
+        // summary
+        const stats = {
+            inserted: 0,
+            skipped: {} as Counts,
+        };
 
-            // progress-bar
-            progress(i + 1, fitFilenames.length);
+        // ingest a single fit file (tasks run concurrently)
+        const ingestFit = async (fitFilename: string): Promise<void> => {
 
-            try {
+            // filename without directory
+            const sourceName = basename(fitFilename);
 
-                // filename without directory
-                const sourceName = basename(fitFilename);
+            // check if processed file already exists in db
+            // (parsing big files is time-consuming, so we can avoid it)
+            const { track_found: trackFound } =
+                await db.one<{ track_found: boolean }>(
+                    sql(trackSimpleCheckQuery),
+                    { source_name: sourceName },
+                );
 
-                // check if processed file already exists in db
-                // (parsing big files is time-consuming, so we can avoid it)
-                const { track_found: trackFound } =
-                    await db.one<{ track_found: boolean }>(
-                        sql(trackSimpleCheckQuery),
-                        { source_name: sourceName },
-                    );
+            // skip already processed fit-files
+            if (trackFound) {
+                Counts.bump(stats.skipped, "already ingested");
+                return;
+            }
 
-                // skip already processed fit-files
-                if (trackFound) return;
+            // fit-file contents (parsed)
+            const fit = await parseFitFile(fitFilename);
+            const activity = fit.activity;
 
-                // fit-file contents (parsed)
-                const fit = await parseFitFile(fitFilename);
-                const activity = fit.activity;
+            // skip "empty" (no track data) fit-files
+            if (!containData(activity)) {
+                Counts.bump(stats.skipped, "no track data");
+                return;
+            }
 
-                // skip "empty" (no track data) fit-files
-                if (!containData(activity)) return;
+            // find "start event" timestamp
+            const beginTimestamp = extractBeginTimestamp(activity);
 
-                // find "start event" timestamp
-                const beginTimestamp = extractBeginTimestamp(activity);
+            // skip fit-files without "start" event
+            if (!beginTimestamp) {
+                Counts.bump(stats.skipped, "no start event");
+                return;
+            }
 
-                // skip fit-files without "start" event
-                if (!beginTimestamp) return;
+            // extract track from activity
+            const track = extractTrack(activity);
 
-                // extract track from activity
-                const track = extractTrack(activity);
+            // skip empty tracks
+            if (track.length === 0) {
+                Counts.bump(stats.skipped, "empty track");
+                return;
+            }
 
-                // skip empty tracks
-                if (track.length === 0) return;
-
-                // insert track as a linestring
-                await db.one(sql(trackSimpleInsertQuery), {
+            // insert track as a linestring (the same activity may well be
+            // there already: that is not an error)
+            const outcome = await insertOnce(() => db.one(
+                sql(trackSimpleInsertQuery),
+                {
                     user_short_id: userShortId,
                     source_type: "fit",
                     source_name: sourceName,
                     activity_timestamp: undefinedToNull(activity.timestamp),
-                    sport: undefinedToNull(activity.sports[0]?.sport?.toLowerCase()),
+                    sport: undefinedToNull(
+                        activity.sports[0]?.sport?.toLowerCase(),
+                    ),
                     begin_timestamp: beginTimestamp,
                     wkt: toLinestringZm(track),
-                });
-
-            } catch {
+                },
+            ));
+            if (outcome === "duplicate") {
+                Counts.bump(stats.skipped, "duplicate activity");
                 return;
             }
 
-        });
+            stats.inserted += 1;
 
-        infonl(); oknl("DONE");
+        };
+
+        // process fit files (several at a time)
+        info("number of fit files: "); shoutnl(fitFilenames.length);
+        const results = await poolMap(fitFilenames, ingestFit, {
+            concurrency: POOL_SIZE,
+            onProgress: (done, total) => progress(done, total),
+        });
+        infonl();
+
+        // summary
+        const failures = collectFailures(
+            fitFilenames, results, (fitFilename) => basename(fitFilename),
+        );
+        info("inserted: "); shoutnl(stats.inserted);
+        Counts.print("skipped", stats.skipped);
+        printFailures(failures);
+        finishRun(failures.length);
 
     } catch (e) {
         printError(e);

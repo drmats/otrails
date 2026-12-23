@@ -20,6 +20,7 @@ import { useMemory } from "~cli/setup/memory";
 import { info, infonl, progress, shoutnl } from "~common/lib/terminal";
 import { printError } from "~common/lib/error";
 import { poolMap } from "~common/lib/async";
+import { insertOnce } from "~common/lib/pgsql";
 import { Counts } from "~common/lib/dev";
 import {
     type Failure,
@@ -147,18 +148,19 @@ export const fetchGarminImages: CliAction<{
                         ? undefined
                         : await collectData(await get(imageEntry.url));
 
-                    // insert metadata into database (conflicts are expected;
-                    // not inserted entries are counted)
-                    await db.one(
-                        sql(garminImageInsertQuery),
-                        activityImageToSqlParams(userShortId, imageEntry),
-                    ).catch(() => {
-                        Counts.bump(stats, "metadata not inserted");
-                    });
-
-                    // store file on disk
+                    // store file on disk first: metadata in the database
+                    // implies the file (and a downloaded image survives
+                    // a database failure)
                     if (data) await writeFile(imageFile, data);
 
+                    // insert metadata into database (a duplicate is
+                    // expected, any other database error is a failure)
+                    const metadata = await insertOnce(() => db.one(
+                        sql(garminImageInsertQuery),
+                        activityImageToSqlParams(userShortId, imageEntry),
+                    ));
+
+                    Counts.bump(stats, `metadata ${metadata}`);
                     Counts.bump(stats, data ? "downloaded" : "already present");
 
                 },

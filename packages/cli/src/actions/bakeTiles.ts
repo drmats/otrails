@@ -5,6 +5,7 @@
  * @copyright Mat. 2024-present
  */
 
+import { rename } from "node:fs/promises";
 import { join } from "node:path";
 import zlib from "node:zlib";
 import { promisify } from "node:util";
@@ -22,10 +23,16 @@ import {
     collectFailures,
     finishRun,
     printFailures,
+    printSample,
 } from "~common/lib/report";
 import { setPragmas } from "~common/sqlite/lib";
 import type { MBTileCoords } from "~common/mbtiles/type";
-import { ensureSchema, metaInserter, tileInserter } from "~common/mbtiles/lib";
+import {
+    ensureSchema,
+    metaInserter,
+    tileInserter,
+    tileLabel,
+} from "~common/mbtiles/lib";
 import { isoNow } from "~common/lib/time";
 
 import tileMvtEnvelopesGetQuery from "~common/app/queries/tileMvtEnvelopes.get.sql";
@@ -69,8 +76,17 @@ export const bakeTiles: CliAction = async () => {
             `otrails-${isoNow().replace(/[-:.]/g, "").slice(0, 15)}.mbtiles`,
         );
 
+        // name of a partially baked file (the extension stays valid)
+        const partialTarget = target.replace(/\.mbtiles$/, ".partial.mbtiles");
+
         // mbtiles destination database
         const filedb = new BetterSqlite3(target);
+
+        // baking outcomes (all zoom levels together)
+        const stats: Counts = {};
+        const emptyTiles: MBTileCoords[] = [];
+        let failures: Failure[] = [];
+        let aborted = true;
 
         try {
 
@@ -142,14 +158,12 @@ export const bakeTiles: CliAction = async () => {
             // mbtiles tile insert routine
             const insertTile = tileInserter(filedb);
 
-            // baking outcomes and failures (all zoom levels together)
-            const stats: Counts = {};
-            let failures: Failure[] = [];
-
             // process tiles by zoom level (top-down)
             for (let zoom = 0; zoom <= MAX_ZOOM; zoom += 1) {
 
                 // get list of tile coordinates per zoom level
+                // (`many` throws if there are none: coverage found no tiles
+                // at this zoom level, which means it is broken)
                 const coords = (
                     await db.many<{ x: number; y: number }>(
                         sql(tileMvtEnvelopesGetQuery), { z: zoom },
@@ -161,22 +175,29 @@ export const bakeTiles: CliAction = async () => {
                 // (inserts are synchronous, so tasks do not interleave)
                 const results = await poolMap(
                     coords,
-                    async ({ z, x, y }) => {
+                    async (tile) => {
 
                         // postgis tile-rendering request
                         const layers = await db.many<{ layer: Buffer }>(
-                            sql(tileMvtGetQuery), { z, x, y },
+                            sql(tileMvtGetQuery), tile,
                         );
 
-                        // merge layers, compress and store
+                        // merge layers
                         const mvt = Buffer.concat(
                             layers.map(({ layer }) => layer),
                         );
-                        insertTile({ z, x, y, data: await gzip(mvt) });
 
-                        Counts.bump(
-                            stats, mvt.length > 0 ? "baked" : "baked (empty)",
-                        );
+                        // coverage promised something here, but nothing
+                        // was rendered: the tile is not stored, but reported
+                        if (mvt.length === 0) {
+                            emptyTiles.push(tile);
+                            Counts.bump(stats, "empty (not stored)");
+                            return;
+                        }
+
+                        // compress and store
+                        insertTile({ ...tile, data: await gzip(mvt) });
+                        Counts.bump(stats, "baked");
 
                     },
                     {
@@ -187,20 +208,33 @@ export const bakeTiles: CliAction = async () => {
                 );
                 infonl();
 
-                failures = failures.concat(collectFailures(
-                    coords, results, ({ z, x, y }) => `z:${z} x:${x} y:${y}`,
-                ));
+                failures = failures.concat(
+                    collectFailures(coords, results, tileLabel),
+                );
 
             }
 
-            // summary (all tiles, for all zoom levels, processed)
-            Counts.print("tiles", stats);
-            printFailures(failures);
-            finishRun(failures.length);
+            // all tiles (for all zoom levels) processed
+            aborted = false;
 
         } finally {
+
             filedb.close();
+
+            // a file with failed tiles, or from an aborted run, is partial
+            if (aborted || failures.length > 0) {
+                await rename(target, partialTarget);
+                info("partial mbtiles: "); shoutnl(partialTarget);
+            }
+
         }
+
+        // summary
+        emptyTiles.sort((a, b) => a.z - b.z || a.x - b.x || a.y - b.y);
+        Counts.print("tiles", stats);
+        printSample("empty tiles (not stored)", emptyTiles.map(tileLabel));
+        printFailures(failures);
+        finishRun(failures.length);
 
     } catch (e) {
         printError(e);

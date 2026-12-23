@@ -13,6 +13,7 @@ import { useMemory } from "~cli/setup/memory";
 import { info, infonl, oknl, progress, shoutnl } from "~common/lib/terminal";
 import { printError } from "~common/lib/error";
 import { poolMap } from "~common/lib/async";
+import { insertOnce } from "~common/lib/pgsql";
 import { Counts } from "~common/lib/dev";
 import {
     collectFailures,
@@ -164,8 +165,7 @@ export const processIgcs: CliAction<{
             advanced: {} as Counts,
         };
 
-        // ingest a single igc file (tasks run concurrently, but JavaScript
-        // is single-threaded, so updating `stats` is safe)
+        // ingest a single IGC file (tasks run concurrently)
         const ingestIgc = async (igcFilename: string): Promise<void> => {
 
             // filename without directory
@@ -226,15 +226,23 @@ export const processIgcs: CliAction<{
             }
 
             // insert track as a linestring
-            await db.one(sql(trackSimpleInsertQuery), {
-                user_short_id: userShortId,
-                source_type: "igc",
-                source_name: sourceName,
-                activity_timestamp: null,
-                sport: !tandem ? "paragliding" : "tandem_paragliding",
-                begin_timestamp: beginTimestamp,
-                wkt: toLinestringZm(track),
-            });
+            // (the same flight may be there already: that is not an error)
+            const outcome = await insertOnce(() => db.one(
+                sql(trackSimpleInsertQuery),
+                {
+                    user_short_id: userShortId,
+                    source_type: "igc",
+                    source_name: sourceName,
+                    activity_timestamp: null,
+                    sport: !tandem ? "paragliding" : "tandem_paragliding",
+                    begin_timestamp: beginTimestamp,
+                    wkt: toLinestringZm(track),
+                },
+            ));
+            if (outcome === "duplicate") {
+                Counts.bump(stats.skipped, "duplicate flight");
+                return;
+            }
 
             // inserted, tally altitude processing
             stats.inserted += 1;

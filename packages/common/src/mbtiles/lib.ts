@@ -266,3 +266,12 @@ export const tileSourcesManager = async (path: string): Promise<{
         close,
     };
 };
+
+
+
+
+/**
+ * What a tile is called in reports.
+ */
+export const tileLabel = ({ z, x, y }: MBTileCoords): string =>
+    `z:${z} x:${x} y:${y}`;
