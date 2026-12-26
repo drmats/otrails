@@ -9,20 +9,30 @@
 --   2. "otrails-track-profile" -- elevation/time profiles, [alt, ts] units
 --   3. "otrails-track-start"   -- track start points
 --
--- the source geometry is `tile.track_line.line`: a LINESTRING ZM in
--- EPSG:3857 whose points carry 4 coordinates
--- [x (m), y (m), alt (m), timestamp (epoch ms)].
--- alt is the height above the EGM2008 GEOID (the vertical datum of
--- Terrarium terrain tiles), NOT above the ellipsoid -- the conversion
--- (and the projection to 3857) is done once, at derivation time, from
--- the source of truth `track.simple.line` (EPSG:4979).
+-- where the data comes from
+-- -------------------------
+-- nothing is simplified here: that was done once per track and zoom level
+-- (tile.lod_line, see tileLodFunctions.ddl.sql), the results were cut into
+-- spatially indexed chunks (tile.track_lod_chunk, tileTrackLod.ddl.sql).
+-- the query takes the chunks whose bounding boxes touch the tile (plus its
+-- buffer) from the GiST index of the zoom level, and turns them into
+-- tile geometry:
+--
+--   chunks near the tile  ->  vertices in tile pixels  ->  segments
+--   crossing the tile  ->  runs of consecutive segments  ->  parts
+--
+-- (tiles of a track are cut from the same vertices, so neighbouring tiles
+-- always agree about where the track goes.)
+--
+-- which tracks are rendered: the ones with properties (track.properties).
 --
 -- CONTRACT (frontend)
 -- -------------------
--- both line layers hold one feature per track (feature id = track_id) and
--- the geometry of a feature is a MULTI-line: a list of "parts". a track
--- that leaves the tile + buffer and comes back is split into several
--- parts, so no chord is ever drawn across the tile.
+-- both line layers hold one feature per track (feature id = track_id,
+-- features ordered by track_id) and the geometry of a feature is a
+-- MULTI-line: a list of "parts". a track that leaves the tile + buffer and
+-- comes back is split into several parts, so no chord is ever drawn across
+-- the tile.
 --
 --   track[part][i]   = [x, y]      tile coordinates (extent 4096, buffer 128)
 --   profile[part][i] = [alt, dt]   fixed-scale encoding (see below)
@@ -40,58 +50,30 @@
 --
 -- decoder:
 --
---   alt_m = x / 100
+--   alt_m = x / 100                     -- height above the EGM2008 geoid
 --   ts_s  = base_timestamp + y          -- epoch seconds
 --
 -- `base_timestamp` (epoch seconds of the first point of the first part) is
 -- a feature attribute of the profile layer.
 --
--- INVARIANTS (guaranteed by this query)
--- -------------------------------------
+-- INVARIANTS (guaranteed by the LOD lines)
+-- ----------------------------------------
 --   * timestamps (whole seconds) are STRICTLY increasing along a track, so
 --     y is strictly increasing and the profile line never has repeated
---     consecutive points (zero-length segments are invalid in MVT and an
---     encoder may silently drop them, which would break point
---     correspondence). vertices that do not advance the time (duplicates,
---     sub-second sampling, backwards jumps) are discarded at the source.
+--     consecutive points.
 --   * the track line never has repeated consecutive points either.
 --   * every part has at least 2 points.
 --
--- PIPELINE
+-- CLIPPING
 -- --------
---   1. project to tile space (2d ST_Affine keeps Z and M), snap to the
---      integer grid and drop repeated points -- all in C, on the whole
---      geometry, so low zooms collapse before any per-row SQL happens.
---   2. dump the vertices once; enforce the invariants above.
---   3. 4D-aware simplification: three Douglas-Peucker runs on helper
---      lines whose Z carries the vertex index, so the surviving vertices
---      can be identified:
---         xy   : (x, y)                 -- shape of the track
---         alt  : (arc length, altitude) -- shape of the elevation profile
---         time : (arc length, time)     -- speed changes / stops
---      a vertex survives if ANY of the three keeps it. plain 2D
---      simplification would flatten steep straight legs (a glide, a
---      straight climb) and lose their altitude and time resolution.
---   4. clipping by SEGMENTS (bbox of the segment vs. tile + buffer box),
---      consecutive intersecting segments form a "run" = a part.
---
--- why not ST_AsMVTGeom / ST_ClipByBox2D / ST_SimplifyPreserveTopology:
--- the GEOS round-trip drops M whenever an actual clip/transform happens
--- (PostGIS 3.4.1, GEOS 3.9) and ZM lines that leave and re-enter the clip
--- box can fail with "lwcollection_construct: mixed dimension geometries".
--- this pipeline never hands a ZM geometry to GEOS. clipping does not
--- interpolate new points at the box border: a segment that crosses the
--- box is kept whole (renderers clip it), which is also what keeps
--- point i <-> point i trivially true.
---
--- the point layer (track start) only uses 2d geometry, so it may use
--- ST_AsMVTGeom safely.
---
--- KNOWN LIMITATION: a pause (many GPS fixes on the same grid cell)
--- collapses to its FIRST point, so the time spent standing still is
--- absorbed by the next segment (an animation "creeps" through the pause).
--- keeping the last point of the cluster would require a zero-length
--- segment.
+-- by SEGMENTS: a segment is kept when its bounding box overlaps the tile
+-- with buffer (-128..4224 px on both axes). consecutive kept segments form
+-- a "run" = a part. no new points are interpolated at the border: a segment
+-- crossing the box is kept whole (renderers clip it).
+-- chunks of a LOD line share one vertex with their neighbours; vertices
+-- are numbered along the whole line, so a gap in the numbers (a chunk that
+-- was not near the tile) ends a run.
+
 
 
 
@@ -116,253 +98,72 @@ tile_envelope (env) AS (
     )
 ),
 
--- tunables
---   tol_xy         -- xy simplification tolerance, tile units (extent 4096)
---   tol_time       -- time simplification tolerance, tile units; time is
---                     normalised by the track's average speed, so it reads
---                     "as visually precise as the geometry"
---   alt_min_m      -- altitude tolerance never finer than this (GPS noise)
---   alt_exaggeration -- altitude tolerance grows with zoom-out as
---                     alt_exaggeration * tol_xy * (metres per tile unit)
-settings AS (
+-- the tile in the global pixel grid of the zoom level:
+--   ox, oy -- pixel of the top-left corner of the tile
+--   box    -- the tile with its buffer (128 px)
+frame AS (
     SELECT
-        6.0::float8 AS tol_xy,
-        12.0::float8 AS tol_time,
-        2.0::float8 AS alt_min_m,
-        2.0::float8 AS alt_exaggeration
+        4096 * (SELECT v FROM x) AS ox,
+        4096 * (SELECT v FROM y) AS oy
 ),
 
--- tile geometry constants:
---   k   -- tile units per web mercator unit
---   mpu -- ground metres per tile unit at the tile's latitude
-geo AS (
-    SELECT
-        te.env AS env,
-        4096.0 / (ST_XMax(te.env) - ST_XMin(te.env)) AS k,
-        (ST_XMax(te.env) - ST_XMin(te.env)) / 4096.0
-            * cos(radians(ST_Y(ST_Transform(ST_Centroid(te.env), 4326))))
-            AS mpu
-    FROM tile_envelope te
+box AS (
+    SELECT ST_MakeEnvelope(
+        f.ox - 128, f.oy - 128,
+        f.ox + 4096 + 128, f.oy + 4096 + 128,
+        0
+    ) AS geom
+    FROM frame f
 ),
 
-cfg AS (
-    SELECT
-        g.env,
-        g.k,
-        g.mpu,
-        st.tol_xy,
-        st.tol_time,
-        -- altitude tolerance in tile units (altitude is divided by mpu)
-        greatest(st.alt_min_m / g.mpu, st.alt_exaggeration * st.tol_xy)
-            AS tol_alt
-    FROM geo g CROSS JOIN settings st
-),
-
--- tracks intersecting requested coordinate (precomputed)
-intersecting_track AS (
-    SELECT
-        tl.track_id AS id,
-        tl.line AS line
-    FROM tile.track_line tl
-        INNER JOIN tile.track_mvt_intersection ti
-            ON tl.track_id = ti.track_id
+-- chunks of LOD lines touching the tile with its buffer (GiST index of
+-- the partition of this zoom level)
+near_chunks AS (
+    SELECT c.track_id, c.i0, c.line_px
+    FROM tile.track_lod_chunk c
+        CROSS JOIN box b
     WHERE
-        ti.z = (SELECT v FROM z) AND
-        ti.x = (SELECT v FROM x) AND
-        ti.y = (SELECT v FROM y)
+        c.z = $<z>::smallint AND
+        c.line_px && b.geom AND
+        EXISTS (
+            SELECT 1 FROM track.properties p WHERE p.track_id = c.track_id
+        )
 ),
 
--- step 1: tile-space lines (ZM kept), snapped to the integer grid, repeated
--- points removed -- all in C. collapsed lines yield NULL and are dropped.
---   tx, ty -- tile coordinates (0..4096, plus 128 buffer)
---   z      -- altitude, metres
---   m      -- timestamp, epoch milliseconds
-snapped_track AS (
+-- every vertex of the chunks in tile pixels, numbered along the whole
+-- LOD line of its track
+--   alt  -- height above the geoid (m)
+--   ts_s -- epoch seconds
+chunk_vertices AS (
     SELECT
-        it.id AS track_id,
-        ST_RemoveRepeatedPoints(
-            ST_SnapToGrid(
-                ST_Affine(
-                    it.line,
-                    c.k, 0.0,
-                    0.0, -c.k,
-                    -ST_XMin(c.env) * c.k,
-                    ST_YMax(c.env) * c.k
-                ),
-                1.0
-            )
-        ) AS line_tile
-    FROM intersecting_track it
-        CROSS JOIN cfg c
+        nc.track_id AS track_id,
+        nc.i0 + dp.path[1] - 1 AS i,
+        ST_X(dp.geom) - f.ox AS tx,
+        ST_Y(dp.geom) - f.oy AS ty,
+        ST_Z(dp.geom) AS alt,
+        ST_M(dp.geom)::bigint AS ts_s
+    FROM near_chunks nc
+        CROSS JOIN frame f
+        CROSS JOIN LATERAL ST_DumpPoints(nc.line_px) AS dp
 ),
 
--- step 2a: every vertex once. alt/ts are normalised here:
---   alt  -- metres (NULL -> 0)
---   ts_s -- epoch seconds, rounded (NULL -> 0)
-raw_vertices AS (
-    SELECT
-        st.track_id AS track_id,
-        dp.path[1] AS i,
-        ST_X(dp.geom) AS tx,
-        ST_Y(dp.geom) AS ty,
-        coalesce(ST_Z(dp.geom), 0) AS alt,
-        round(coalesce(ST_M(dp.geom), 0) / 1000.0)::bigint AS ts_s
-    FROM snapped_track st
-        CROSS JOIN LATERAL ST_DumpPoints(st.line_tile) AS dp
-    WHERE st.line_tile IS NOT NULL
+-- neighbouring chunks share a vertex: keep it once
+vertices AS (
+    SELECT DISTINCT ON (cv.track_id, cv.i)
+        cv.track_id, cv.i, cv.tx, cv.ty, cv.alt, cv.ts_s
+    FROM chunk_vertices cv
+    ORDER BY cv.track_id, cv.i
 ),
 
--- step 2b: strictly increasing time. a vertex survives iff its second is
--- greater than every second seen before it (kills duplicates, sub-second
--- sampling and backwards jumps)
-monotone_vertices AS (
-    SELECT q.track_id, q.i, q.tx, q.ty, q.alt, q.ts_s
-    FROM (
-        SELECT
-            rv.*,
-            max(rv.ts_s) OVER (
-                PARTITION BY rv.track_id
-                ORDER BY rv.i
-                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-            ) AS prev_max_ts
-        FROM raw_vertices rv
-    ) q
-    WHERE q.prev_max_ts IS NULL OR q.ts_s > q.prev_max_ts
-),
-
--- step 2c: no repeated consecutive (x, y). done on the survivors of 2b, so
--- it compares real neighbours. (also a safety net in case the C functions
--- above leave a repeat that differs only in z/m)
-distinct_vertices AS (
-    SELECT q.track_id, q.i, q.tx, q.ty, q.alt, q.ts_s
-    FROM (
-        SELECT
-            mv.*,
-            lag(mv.tx) OVER w AS ptx,
-            lag(mv.ty) OVER w AS pty
-        FROM monotone_vertices mv
-        WINDOW w AS (PARTITION BY mv.track_id ORDER BY mv.i)
-    ) q
-    WHERE
-        q.ptx IS NULL OR
-        (q.tx, q.ty) IS DISTINCT FROM (q.ptx, q.pty)
-),
-
--- arc length along the track (tile units); strictly increasing because
--- consecutive points are distinct
-arc_vertices AS (
-    SELECT
-        s.track_id, s.i, s.tx, s.ty, s.alt, s.ts_s,
-        sum(s.step) OVER (PARTITION BY s.track_id ORDER BY s.i) AS arc
-    FROM (
-        SELECT
-            dv.*,
-            coalesce(
-                sqrt(
-                    (dv.tx - lag(dv.tx) OVER w) ^ 2 +
-                    (dv.ty - lag(dv.ty) OVER w) ^ 2
-                ),
-                0
-            ) AS step
-        FROM distinct_vertices dv
-        WINDOW w AS (PARTITION BY dv.track_id ORDER BY dv.i)
-    ) s
-),
-
--- per-track totals, used to normalise time into "distance" units
--- (strictly increasing ts => total_t > 0 whenever there are 2+ vertices)
-track_stats AS (
-    SELECT
-        av.track_id AS track_id,
-        max(av.arc) AS total_arc,
-        min(av.ts_s) AS t0,
-        max(av.ts_s) - min(av.ts_s) AS total_t
-    FROM arc_vertices av
-    GROUP BY av.track_id
-    HAVING count(*) >= 2
-),
-
--- step 3: helper points for three simplifications. the third coordinate
--- (Z) is the vertex index and survives ST_Simplify, which is how the kept
--- vertices are identified afterwards.
---   kind 1: (x, y)
---   kind 2: (arc length, altitude / mpu)               -- altitude profile
---   kind 3: (arc length, time * avg speed in tile units/s) -- speed profile
-helper_points AS (
-    SELECT
-        av.track_id AS track_id,
-        av.i AS i,
-        h.kind AS kind,
-        h.px AS px,
-        h.py AS py
-    FROM arc_vertices av
-        INNER JOIN track_stats tst
-            ON tst.track_id = av.track_id
-        CROSS JOIN cfg c
-        CROSS JOIN LATERAL (
-            VALUES
-                (1, av.tx, av.ty),
-                (2, av.arc, av.alt / c.mpu),
-                (3, av.arc,
-                    (av.ts_s - tst.t0)::float8 * tst.total_arc / tst.total_t)
-        ) AS h (kind, px, py)
-),
-
-simplified_helpers AS (
-    SELECT
-        hp.track_id AS track_id,
-        hp.kind AS kind,
-        ST_Simplify(
-            ST_MakeLine(ST_MakePoint(hp.px, hp.py, hp.i::float8) ORDER BY hp.i),
-            CASE hp.kind
-                WHEN 1 THEN c.tol_xy
-                WHEN 2 THEN c.tol_alt
-                ELSE c.tol_time
-            END,
-            true
-        ) AS helper_line
-    FROM helper_points hp
-        CROSS JOIN cfg c
-    GROUP BY hp.track_id, hp.kind, c.tol_xy, c.tol_alt, c.tol_time
-),
-
--- union of vertex indices kept by any of the three simplifications
-kept_index AS (
-    SELECT DISTINCT
-        sh.track_id AS track_id,
-        ST_Z(dp.geom)::int AS i
-    FROM simplified_helpers sh
-        CROSS JOIN LATERAL ST_DumpPoints(sh.helper_line) AS dp
-),
-
--- repeated (x, y) can reappear after simplification (an out-and-back
--- A -> B -> A loses B), so clean once more on the surviving subsequence.
--- time stays strictly increasing (a subsequence of an increasing sequence).
-final_vertices AS (
-    SELECT q.track_id, q.i, q.tx, q.ty, q.alt, q.ts_s
-    FROM (
-        SELECT
-            av.track_id, av.i, av.tx, av.ty, av.alt, av.ts_s,
-            lag(av.tx) OVER w AS ptx,
-            lag(av.ty) OVER w AS pty
-        FROM arc_vertices av
-            INNER JOIN kept_index ki
-                ON ki.track_id = av.track_id AND ki.i = av.i
-        WINDOW w AS (PARTITION BY av.track_id ORDER BY av.i)
-    ) q
-    WHERE
-        q.ptx IS NULL OR
-        (q.tx, q.ty) IS DISTINCT FROM (q.ptx, q.pty)
-),
-
--- step 4: clipping by segments. segment i -> i+1 "intersects" when its
--- bbox overlaps the tile + buffer box (-128..4224 on both axes). this is
--- a superset of the real intersection; the renderer clips the rest.
+-- segment i -> i+1 "crosses" the tile when its bbox overlaps the tile + buffer
+-- box (-128..4224 on both axes); a superset of the real intersection,
+-- the renderer clips the rest. there is no segment over a gap in numbers
 segment_flags AS (
     SELECT
         q.track_id, q.i, q.tx, q.ty, q.alt, q.ts_s,
         (
-            q.ntx IS NOT NULL AND
+            q.ni IS NOT NULL AND
+            q.ni = q.i + 1 AND
             least(q.tx, q.ntx) <= 4224 AND
             greatest(q.tx, q.ntx) >= -128 AND
             least(q.ty, q.nty) <= 4224 AND
@@ -370,11 +171,12 @@ segment_flags AS (
         ) AS seg_in
     FROM (
         SELECT
-            fv.*,
-            lead(fv.tx) OVER w AS ntx,
-            lead(fv.ty) OVER w AS nty
-        FROM final_vertices fv
-        WINDOW w AS (PARTITION BY fv.track_id ORDER BY fv.i)
+            v.*,
+            lead(v.i) OVER w AS ni,
+            lead(v.tx) OVER w AS ntx,
+            lead(v.ty) OVER w AS nty
+        FROM vertices v
+        WINDOW w AS (PARTITION BY v.track_id ORDER BY v.i)
     ) q
 ),
 
@@ -386,9 +188,9 @@ run_flags AS (
     WINDOW w AS (PARTITION BY sf.track_id ORDER BY sf.i)
 ),
 
--- a run starts at a vertex whose outgoing segment intersects the box while
+-- a run starts at a vertex whose outgoing segment crosses the tile while
 -- the incoming one does not; run_id is the running count of such starts.
--- vertices that belong to no run (neither segment intersects) are filtered
+-- vertices that belong to no run (neither segment crosses) are filtered
 -- out below.
 run_vertices AS (
     SELECT
@@ -473,28 +275,36 @@ profile_geometry AS (
         tb.base_ts
 ),
 
--- layer 3: transformed and clipped start points (2d only, GEOS is safe)
+-- layer 3: start points of the tracks starting in the tile with its
+-- buffer (GiST index on the start points)
 point_geometry AS (
     SELECT
         ST_AsMVTGeom(
-            ST_Force2D(ST_StartPoint(it.line)),
+            tl.start_point,
             (SELECT env FROM tile_envelope),
             extent => 4096, buffer => 128, clip_geom => true
         ) AS mvt_point_geom,
         p.track_id AS track_id,
         p.activity_type AS activity_type,
         p.user_short_id AS user_short_id
-    FROM intersecting_track it
+    FROM tile.track_line tl
         INNER JOIN track.properties p
-            ON it.id = p.track_id
+            ON p.track_id = tl.track_id
+    WHERE tl.start_point && ST_TileEnvelope(
+        (SELECT v FROM z),
+        (SELECT v FROM x),
+        (SELECT v FROM y),
+        margin => (128.0 / 4096)
+    )
 )
 
 -- binary tile
+-- (features ordered by track_id: the same data gives the same bytes)
 SELECT
     1 AS layer_ordering,
     COALESCE(
         ST_AsMVT(
-            track_geometry.*,
+            layer_rows.*,
             'otrails-track',
             4096,
             'mvt_track_geom',
@@ -502,7 +312,7 @@ SELECT
         ),
         ''
     ) AS layer
-FROM track_geometry
+FROM (SELECT * FROM track_geometry ORDER BY track_id) AS layer_rows
 
 UNION ALL
 
@@ -510,7 +320,7 @@ SELECT
     2 AS layer_ordering,
     COALESCE(
         ST_AsMVT(
-            profile_geometry.*,
+            layer_rows.*,
             'otrails-track-profile',
             4096,
             'mvt_profile_geom',
@@ -518,7 +328,7 @@ SELECT
         ),
         ''
     ) AS layer
-FROM profile_geometry
+FROM (SELECT * FROM profile_geometry ORDER BY track_id) AS layer_rows
 
 UNION ALL
 
@@ -526,7 +336,7 @@ SELECT
     3 AS layer_ordering,
     COALESCE(
         ST_AsMVT(
-            point_geometry.*,
+            layer_rows.*,
             'otrails-track-start',
             4096,
             'mvt_point_geom',
@@ -534,6 +344,6 @@ SELECT
         ),
         ''
     ) AS layer
-FROM point_geometry
+FROM (SELECT * FROM point_geometry ORDER BY track_id) AS layer_rows
 
 ORDER BY layer_ordering ASC;

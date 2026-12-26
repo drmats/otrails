@@ -22,16 +22,21 @@ import type { Point4D } from "~common/geo/type";
 import { loadGeoidGrid } from "~common/geo/geoid";
 import { toLinestringZm } from "~common/geo/tools";
 import { deriveMercatorLine } from "~common/geo/mercator";
+import { TILES_MAX_ZOOM } from "~common/app/config";
 
+import tileLodFunctionsDdlQuery from "~common/app/queries/tileLodFunctions.ddl.sql";
 import tileTrackLineDdlQuery from "~common/app/queries/tileTrackLine.ddl.sql";
 import tileTrackLineIdsGetQuery from "~common/app/queries/tileTrackLineIds.get.sql";
-import trackSimpleCoordsGetQuery from "~common/app/queries/trackSimpleCoords.get.sql";
 import tileTrackLineUpsertQuery from "~common/app/queries/tileTrackLine.upsert.sql";
+import tileTrackLodDdlQuery from "~common/app/queries/tileTrackLod.ddl.sql";
+import tileTrackLodRebuildQuery from "~common/app/queries/tileTrackLod.rebuild.sql";
+import trackSimpleCoordsGetQuery from "~common/app/queries/trackSimpleCoords.get.sql";
 
 
 
 
-// bump whenever the derivation changes (geoid model, projection, ...):
+// bump whenever the derivation changes (geoid model, projection, the
+// levels of detail - tolerances in tile.lod_line, chunk size, ...):
 // tracks derived by an older version are re-derived on the next run
 const PIPELINE_VERSION = 1;
 
@@ -73,8 +78,15 @@ export const deriveTileLines: CliAction = async () => {
             throw new Error("Missing or malformed [geoidGridPath] variable.");
         }
 
-        // ensure the presence of tile.track_line data table
-        await db.none(sql(tileTrackLineDdlQuery));
+        // ensure the presence of the tile data tables and functions
+        // (the order matters: levels of detail refer to track lines)
+        for (const ddl of [
+            tileTrackLineDdlQuery,
+            tileLodFunctionsDdlQuery,
+            tileTrackLodDdlQuery,
+        ]) {
+            await db.none(sql(ddl));
+        }
 
         // geoid grid (EGM2008)
         info("loading geoid grid... ");
@@ -90,7 +102,8 @@ export const deriveTileLines: CliAction = async () => {
         // derivation outcomes
         const stats: Counts = {};
 
-        // derive (and store) a tile line of a single track
+        // derive (and store) the tile line of a single track, together
+        // with its levels of detail
         const deriveTrack = async ({ id }: { id: number }): Promise<void> => {
 
             // vertices: [lon, lat, h above the ellipsoid, epoch ms]
@@ -112,11 +125,20 @@ export const deriveTileLines: CliAction = async () => {
                 return;
             }
 
-            // store
-            await db.none(sql(tileTrackLineUpsertQuery), {
-                id,
-                version: PIPELINE_VERSION,
-                wkt: toLinestringZm(derived.points),
+            // store the line and rebuild its levels of detail (the
+            // simplified line of every zoom level, cut into chunks) in one
+            // transaction: they never disagree with each other, and a track
+            // is "done" (its version is current) only when all of it is
+            await db.tx(async (t) => {
+                await t.none(sql(tileTrackLineUpsertQuery), {
+                    id,
+                    version: PIPELINE_VERSION,
+                    wkt: toLinestringZm(derived.points),
+                });
+                await t.none(sql(tileTrackLodRebuildQuery), {
+                    id,
+                    maxZoom: TILES_MAX_ZOOM,
+                });
             });
             Counts.bump(stats, "derived");
 

@@ -24,18 +24,29 @@ CREATE SCHEMA IF NOT EXISTS tile;
 --           by this comment, not by the SRID (web mercator is 2d)
 --   m    -- timestamp, epoch milliseconds (unchanged)
 --
--- computed by the backend (x, y: spherical mercator, R = 6378137;
--- z: h_ellipsoid - N(lon, lat)), written together with track.simple.
+-- computed by the backend
+-- (x, y: spherical mercator, R = 6378137; z: h_ellipsoid - N(lon, lat)).
+--
+-- start_point: the start of the line, kept (and indexed) on its own, so
+-- that tiles can find the tracks starting in them without reading the
+-- (big) lines.
 CREATE TABLE IF NOT EXISTS tile.track_line (
     track_id                INTEGER PRIMARY KEY
                             REFERENCES track.simple (id)
                             ON DELETE CASCADE,
     pipeline_version        SMALLINT NOT NULL,
-    line                    GEOMETRY(LINESTRINGZM, 3857) NOT NULL
+    line                    GEOMETRY(LINESTRINGZM, 3857) NOT NULL,
+    start_point             GEOMETRY(POINT, 3857)
+                            GENERATED ALWAYS AS (
+                                ST_Force2D(ST_StartPoint(line))
+                            ) STORED
 );
 
 COMMENT ON COLUMN tile.track_line.line IS $comment$
-x, y = Web Mercator [m];
-z = altitude [m] over geoid EGM2008;
-m = epoch [ms];
+    x, y = Web Mercator [m];
+    z = altitude [m] over geoid EGM2008 (EPSG:3855);
+    m = epoch [ms];
 $comment$;
+
+CREATE INDEX IF NOT EXISTS track_line_start_point_gix
+    ON tile.track_line USING gist (start_point);

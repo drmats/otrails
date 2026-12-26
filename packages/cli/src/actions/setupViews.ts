@@ -16,9 +16,9 @@ import {
 } from "~common/lib/terminal";
 import { printError } from "~common/lib/error";
 
-import tileCoverageDdlQuery from "~common/app/queries/tileCoverage.ddl.sql";
-import tileTrackBoundingCirclesQuery from "~common/app/queries/tileTrackBoundingCircles.ddl.sql";
 import garminTrackedActivityDdlQuery from "~common/app/queries/garminTrackedActivity.ddl.sql";
+import tileCoverageDdlQuery from "~common/app/queries/tileCoverage.ddl.sql";
+// import tileTrackBoundingCirclesQuery from "~common/app/queries/tileTrackBoundingCircles.ddl.sql";
 import trackPropertiesQuery from "~common/app/queries/trackProperties.ddl.sql";
 
 
@@ -50,10 +50,10 @@ export const setupViews: CliAction = async () => {
         await db.none(sql(tileCoverageDdlQuery));
         spinner.dispose(); infonl();
 
-        info("computing: "); shout("track bounding circles");
-        info(" "); spinner = createAutoSpinner();
-        await db.none(sql(tileTrackBoundingCirclesQuery));
-        spinner.dispose(); infonl();
+        // info("computing: "); shout("track bounding circles");
+        // info(" "); spinner = createAutoSpinner();
+        // await db.none(sql(tileTrackBoundingCirclesQuery));
+        // spinner.dispose(); infonl();
 
         oknl("DONE");
 

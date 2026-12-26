@@ -34,15 +34,10 @@ import {
     tileLabel,
 } from "~common/mbtiles/lib";
 import { isoNow } from "~common/lib/time";
+import { TILES_MAX_ZOOM } from "~common/app/config";
 
 import tileMvtEnvelopesGetQuery from "~common/app/queries/tileMvtEnvelopes.get.sql";
 import tileMvtGetQuery from "~common/app/queries/tileMvt.get.sql";
-
-
-
-
-// max tile zoom level
-const MAX_ZOOM = 14;
 
 
 
@@ -103,7 +98,7 @@ export const bakeTiles: CliAction = async () => {
             insertMeta({ name: "bounds", value: "-180.0,-85.0,180.0,85.0" });
             insertMeta({ name: "center", value: "16.2072538,50.6707772,14" });
             insertMeta({ name: "minzoom", value: "0" });
-            insertMeta({ name: "maxzoom", value: String(MAX_ZOOM) });
+            insertMeta({ name: "maxzoom", value: String(TILES_MAX_ZOOM) });
             insertMeta({ name: "generator", value: "otrails-cli" });
             insertMeta({ name: "format", value: "pbf" });
             insertMeta({ name: "scheme", value: "tms" });
@@ -115,7 +110,7 @@ export const bakeTiles: CliAction = async () => {
                             "id": "otrails-track",
                             "description": "Recorded track.",
                             "minzoom": 0,
-                            "maxzoom": MAX_ZOOM,
+                            "maxzoom": TILES_MAX_ZOOM,
                             "fields": {
                                 "activity_type": "String",
                                 "user_short_id": "String",
@@ -131,7 +126,7 @@ export const bakeTiles: CliAction = async () => {
                                 "y = seconds since base_timestamp.",
                             ].join(" \n"),
                             "minzoom": 0,
-                            "maxzoom": MAX_ZOOM,
+                            "maxzoom": TILES_MAX_ZOOM,
                             "fields": {
                                 "activity_type": "String",
                                 "user_short_id": "String",
@@ -142,7 +137,7 @@ export const bakeTiles: CliAction = async () => {
                             "id": "otrails-track-start",
                             "description": "Recorded track start point.",
                             "minzoom": 0,
-                            "maxzoom": MAX_ZOOM,
+                            "maxzoom": TILES_MAX_ZOOM,
                             "fields": {
                                 "activity_type": "String",
                                 "user_short_id": "String",
@@ -159,7 +154,7 @@ export const bakeTiles: CliAction = async () => {
             const insertTile = tileInserter(filedb);
 
             // process tiles by zoom level (top-down)
-            for (let zoom = 0; zoom <= MAX_ZOOM; zoom += 1) {
+            for (let zoom = 0; zoom <= TILES_MAX_ZOOM; zoom += 1) {
 
                 // get list of tile coordinates per zoom level
                 // (`many` throws if there are none: coverage found no tiles
